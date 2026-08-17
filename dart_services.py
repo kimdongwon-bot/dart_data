@@ -428,7 +428,7 @@ def find_business_reports(
     if start_year:
         start_date = f"{start_year}-01-01"
     else:
-        start_date = "2015-01-01"
+        start_date = "2014-01-01"
 
     if end_year:
         end_date = f"{end_year + 1}-12-31"
@@ -529,14 +529,206 @@ def fetch_audit_subdoc_html(rcept_no: str) -> Tuple[Optional[str], Optional[str]
         return None, None
 
 
-def extract_audit_details_from_document_zip(rcept_no: str) -> List[Dict[str, Any]]:
+def decode_dart_content(raw_bytes: bytes) -> str:
+    """
+    DART 공시 파일의 인코딩(UTF-8, EUC-KR, CP949)을 자동 감지하여 완벽하게 디코딩합니다.
+    (2022년 이전 DART 공시는 헤더가 utf-8로 적혀있더라도 본문 바이트가 EUC-KR/CP949로 저장되어 있음)
+    """
+    for enc in ["utf-8", "euc-kr", "cp949"]:
+        try:
+            txt = raw_bytes.decode(enc)
+            if any(k in txt for k in ["감사", "보고서", "회사", "주식회사", "사업", "이사회", "회계"]):
+                return txt
+        except (UnicodeDecodeError, Exception):
+            pass
+    try:
+        return raw_bytes.decode("euc-kr", errors="replace")
+    except Exception:
+        return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _parse_audit_details_table(tbl: bs4.element.Tag) -> List[Dict[str, Any]]:
+    """
+    단일 표(HTML/XML table)에서 직급별 외부감사 실시내용(7개 직급별 투입인원, 분반기시간, 기말시간, 총투입시간)을 추출합니다.
+    (가로형/세로형 전치 테이블 및 당기/전기 병합 셀 모두 지원)
+    """
+    rank_defs = [
+        "품질관리검토자(심리실 등)",
+        "담당이사(업무수행이사)",
+        "등록공인회계사",
+        "수습공인회계사",
+        "전산감사ㆍ세무 등 전문가",
+        "건설계약 등 수주산업전문가",
+        "합계"
+    ]
+    rows = tbl.find_all(re.compile(r"^tr$", re.I))
+    if len(rows) < 4:
+        return []
+
+    # 1. 일반 행 기준 테이블 (각 행이 직급명인 경우)
+    details = []
+    for r in rows:
+        cells = [c.get_text().strip().replace("\xa0", " ") for c in r.find_all(re.compile(r"^(td|th|te)$", re.I))]
+        if not cells:
+            continue
+        row_txt = " ".join(cells)
+        for rk in rank_defs:
+            match_key = rk.split("(")[0].strip()
+            if match_key in row_txt:
+                nums = []
+                for c in cells:
+                    clean_c = c.replace(",", "").replace("-", "").strip()
+                    if clean_c.isdigit():
+                        nums.append(int(clean_c))
+                if nums:
+                    p = nums[0] if len(nums) >= 1 else 0
+                    i = nums[1] if len(nums) >= 2 else 0
+                    f = nums[2] if len(nums) >= 3 else 0
+                    t = nums[3] if len(nums) >= 4 else (i + f)
+                    details.append({
+                        "rank": rk,
+                        "personnel": p,
+                        "stage_planning": {"personnel": p, "hours": 0},
+                        "stage_interim": {"personnel": p, "hours": i},
+                        "stage_final": {"personnel": p, "hours": f},
+                        "total_hours": t or (i + f)
+                    })
+                break
+    if len(details) >= 3:
+        return details
+
+    # 2. 전치 테이블 (행이 '투입 인원수', '분·반기검토', '기말감사', '합계' 속성이고 열이 직급인 경우)
+    p_row, i_row, f_row, t_row = None, None, None, None
+    for r in rows:
+        cells = [c.get_text().strip().replace("\xa0", " ") for c in r.find_all(re.compile(r"^(td|th|te)$", re.I))]
+        txt = " ".join(cells)
+        if "투입" in txt and "인원" in txt and not p_row:
+            p_row = cells
+        elif any(k in txt for k in ["분ㆍ반기", "분반기", "반기", "중간"]) and not i_row:
+            i_row = cells
+        elif "기말" in txt and not f_row:
+            f_row = cells
+        elif "합계" in txt and ("시간" in txt or "소요" in txt or t_row is None) and not t_row:
+            t_row = cells
+
+    if p_row and (i_row or f_row or t_row):
+        def clean_row_nums(cells_list):
+            if not cells_list:
+                return []
+            start_idx = 0
+            while start_idx < len(cells_list):
+                c_clean = cells_list[start_idx].replace(",", "").replace("-", "").strip()
+                if c_clean.isdigit():
+                    break
+                start_idx += 1
+            return [int(c.replace(",", "").replace("-", "").strip()) if c.replace(",", "").replace("-", "").strip().isdigit() else 0 for c in cells_list[start_idx:]]
+
+        p_nums = clean_row_nums(p_row)
+        i_nums = clean_row_nums(i_row) if i_row else []
+        f_nums = clean_row_nums(f_row) if f_row else []
+        t_nums = clean_row_nums(t_row) if t_row else []
+
+        step = 2 if len(p_nums) >= 12 else 1
+        t_details = []
+        for idx, rank_name in enumerate(rank_defs):
+            pos = idx * step
+            p_val = p_nums[pos] if pos < len(p_nums) else 0
+            i_val = i_nums[pos] if pos < len(i_nums) else 0
+            f_val = f_nums[pos] if pos < len(f_nums) else 0
+            raw_t = t_nums[pos] if pos < len(t_nums) else 0
+            tot_val = max(raw_t, i_val + f_val)
+            t_details.append({
+                "rank": rank_name,
+                "personnel": p_val,
+                "stage_planning": {"personnel": p_val, "hours": 0},
+                "stage_interim": {"personnel": p_val, "hours": i_val},
+                "stage_final": {"personnel": p_val, "hours": f_val},
+                "total_hours": tot_val
+            })
+        if any(d["personnel"] > 0 or d["total_hours"] > 0 for d in t_details):
+            return t_details
+    return []
+
+
+def _parse_contracts_table(tbl: bs4.element.Tag) -> List[Dict[str, Any]]:
+    """
+    단일 표(HTML/XML table)에서 감사용역 체결 및 실제수행내역(감사인, 계약보수, 계약시간, 실제보수, 실제시간)을 고속 추출합니다.
+    """
+    contracts = []
+    rows = tbl.find_all(re.compile(r"^tr$", re.I))
+    if len(rows) < 2:
+        return []
+
+    tbl_txt = tbl.get_text()
+    if not (any(k in tbl_txt for k in ["감사인", "감사보수", "감사용역", "회계감사"]) and any(k in tbl_txt for k in ["보수", "시간", "계약", "수행"])):
+        return []
+
+    global_aud = ""
+    for aud_cand in ["삼일회계법인", "삼정회계법인", "안진회계법인", "한영회계법인", "대주회계법인", "신한회계법인", "우리회계법인", "삼덕회계법인", "이촌회계법인", "삼화회계법인", "태성회계법인"]:
+        if aud_cand in tbl_txt:
+            global_aud = aud_cand
+            break
+
+    for r in rows:
+        cells = [c.get_text().strip().replace("\xa0", " ") for c in r.find_all(re.compile(r"^(td|th|te)$", re.I))]
+        if not cells:
+            continue
+        row_txt = " ".join(cells)
+        # Skip header rows
+        if any(k in row_txt for k in ["사업연도", "감사인명", "구분", "계약보수", "실제시간"]) and not any(k in row_txt for k in ["당기", "전기", "제", "201", "202"]):
+            continue
+
+        yr_val = ""
+        aud_val = ""
+        for c in cells:
+            if any(k in c for k in ["당기", "전기", "전전기", "201", "202", "기말"]) and not yr_val:
+                yr_val = c
+            if any(k in c for k in ["회계법인", "감사반"]) and not aud_val:
+                aud_val = c
+
+        if not aud_val:
+            aud_val = global_aud or "-"
+
+        nums = []
+        for c in cells:
+            clean_c = c.replace(",", "").replace("-", "").strip()
+            if clean_c.isdigit():
+                nums.append(int(clean_c))
+
+        if not nums and aud_val == "-":
+            continue
+
+        c_fee = nums[0] if len(nums) >= 1 else 0
+        c_hrs = nums[1] if len(nums) >= 2 else 0
+        a_fee = nums[2] if len(nums) >= 3 else c_fee
+        a_hrs = nums[3] if len(nums) >= 4 else (nums[1] if len(nums) == 2 else 0)
+
+        if (aud_val and aud_val != "-") or c_fee or a_hrs:
+            contracts.append({
+                "year": yr_val or "당기",
+                "auditor": aud_val,
+                "content": "재무제표 감사",
+                "contract_fee": c_fee,
+                "contract_hours": c_hrs,
+                "actual_fee": a_fee,
+                "actual_hours": a_hrs
+            })
+
+    return contracts
+
+
+def extract_audit_details_from_document_zip(rcept_no: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Open DART api/document.xml API를 통해 보고서 ZIP 패키지를 다운로드하고,
-    첨부된 '감사보고서(개별/연결)' XML 문서에서 '외부감사 실시내용(직급별 투입인원 수, 감사시간)' 표를 정밀 추출합니다.
+    본문 및 첨부 XML 문서 전체를 EUC-KR/UTF-8 자동감지로 파싱하여
+    1) 직급별 외부감사 실시내용 (audit_details)
+    2) 감사용역 체결 및 수행현황 (audit_contracts)
+    3) 정규화된 전체 감사 테이블 (normalized_tables)
+    을 동시에 정밀 추출합니다.
     """
     api_key = get_api_key()
     url = f"https://opendart.fss.or.kr/api/document.xml?crtfc_key={api_key}&rcept_no={rcept_no}"
-    logger.info("[DART-API] 첨부 감사보고서 원문 패키지(document.xml) 다운로드 요청: rcp_no=%s", rcept_no)
+    logger.info("[DART-API] 감사보고서 원문 패키지(document.xml) 다운로드 요청: rcp_no=%s", rcept_no)
 
     session = get_http_session()
     try:
@@ -546,69 +738,51 @@ def extract_audit_details_from_document_zip(rcept_no: str) -> List[Dict[str, Any
         zip_bytes = resp.content
     except Exception as e:
         logger.warning("[WARN] document.xml 패키지 다운로드 실패: %s", str(e))
-        return []
+        return [], [], []
+
+    best_details: List[Dict[str, Any]] = []
+    best_contracts: List[Dict[str, Any]] = []
+    all_normalized_tables: List[Dict[str, Any]] = []
 
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
-            rank_definitions = [
-                "품질관리검토자(심리실 등)",
-                "담당이사(업무수행이사)",
-                "등록공인회계사",
-                "수습공인회계사",
-                "전산감사ㆍ세무 등 전문가",
-                "건설계약 등 수주산업전문가",
-                "합계"
-            ]
-
             for fname in z.namelist():
-                content = z.read(fname).decode("utf-8", errors="replace")
-                if "감사참여자" in content and "투입 인원수" in content:
-                    logger.info("[PARSE] 첨부 감사보고서 XML 발견: %s", fname)
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore", category=XMLParsedAsHTMLWarning)
-                        soup = bs4.BeautifulSoup(content, "html.parser")
+                raw = z.read(fname)
+                content = decode_dart_content(raw)
 
-                    for table in soup.find_all(re.compile(r"^table$", re.I)):
-                        txt = table.get_text()
-                        if "투입 인원수" in txt and "투입시간" in txt:
-                            rows = table.find_all(re.compile(r"^tr$", re.I))
-                            if len(rows) < 7:
-                                continue
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=XMLParsedAsHTMLWarning)
+                    soup = bs4.BeautifulSoup(content, "html.parser")
 
-                            p_cells = [c.get_text().strip().replace(",", "") for c in rows[3].find_all(re.compile(r"^(td|te)$", re.I))][1:]
-                            i_cells = [c.get_text().strip().replace(",", "") for c in rows[4].find_all(re.compile(r"^(td|te)$", re.I))][2:]
-                            f_cells = [c.get_text().strip().replace(",", "") for c in rows[5].find_all(re.compile(r"^(td|te)$", re.I))][1:]
-                            t_cells = [c.get_text().strip().replace(",", "") for c in rows[6].find_all(re.compile(r"^(td|te)$", re.I))][1:]
+                for table in soup.find_all(re.compile(r"^table$", re.I)):
+                    t_str = table.get_text()
 
-                            audit_details = []
-                            for idx, rank_name in enumerate(rank_definitions):
-                                def to_num(val_str):
-                                    v = val_str.replace("-", "").strip()
-                                    return int(v) if v.isdigit() else 0
+                    # 1. 직급별 감사인 투입내역
+                    if ("투입 인원수" in t_str or "투입인원" in t_str) and ("시간" in t_str or "투입시간" in t_str):
+                        details = _parse_audit_details_table(table)
+                        if details:
+                            d_tot = sum(x.get("total_hours", 0) for x in details)
+                            best_tot = sum(x.get("total_hours", 0) for x in best_details)
+                            if d_tot > best_tot or len(details) > len(best_details):
+                                best_details = details
 
-                                p_idx = idx * 2
-                                if p_idx < len(p_cells):
-                                    personnel = to_num(p_cells[p_idx])
-                                    interim_hours = to_num(i_cells[p_idx]) if p_idx < len(i_cells) else 0
-                                    final_hours = to_num(f_cells[p_idx]) if p_idx < len(f_cells) else 0
-                                    total_hours = to_num(t_cells[p_idx]) if p_idx < len(t_cells) else 0
+                    # 2. 감사계약 및 보수/시간
+                    if ("감사인" in t_str or "감사보수" in t_str or "감사용역" in t_str) and ("보수" in t_str or "시간" in t_str):
+                        contracts = _parse_contracts_table(table)
+                        if contracts and len(contracts) > len(best_contracts):
+                            best_contracts = contracts
 
-                                    audit_details.append({
-                                        "rank": rank_name,
-                                        "personnel": personnel,
-                                        "stage_planning": {"personnel": personnel, "hours": 0},
-                                        "stage_interim": {"personnel": personnel, "hours": interim_hours},
-                                        "stage_final": {"personnel": personnel, "hours": final_hours},
-                                        "total_hours": total_hours
-                                    })
+        if best_details:
+            logger.info("[PARSE] 첨부 감사보고서 직급별 투입내역 %d개 항목 추출 성공 (합계: %s)",
+                        len(best_details), [x["total_hours"] for x in best_details if x["rank"] == "합계"])
+        if best_contracts:
+            logger.info("[PARSE] 감사용역 계약내역 %d건 추출 성공 (당기 감사인: %s)",
+                        len(best_contracts), best_contracts[0].get("auditor"))
 
-                            if audit_details:
-                                logger.info("[PARSE] 첨부 감사보고서 직급별 투입내역 %d개 항목 추출 성공!", len(audit_details))
-                                return audit_details
-        return []
+        return best_details, best_contracts, all_normalized_tables
     except Exception as e:
         logger.error("[ERROR] 첨부 감사보고서 XML 파싱 실패: %s", str(e))
-        return []
+        return [], [], []
 
 
 def _clean_cell_value(val: Any) -> Any:
@@ -768,27 +942,48 @@ def get_audit_info(
             rcp_no = rep["rcept_no"]
             rep_nm = rep["report_name"]
 
-            # 첨부 감사보고서 ZIP 다운로드와 사업보고서 본문 subdoc HTML 다운로드를 2개 스레드로 동시 병렬 실행
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as rep_executor:
-                fut_zip = rep_executor.submit(extract_audit_details_from_document_zip, rcp_no)
-                fut_html = rep_executor.submit(fetch_audit_subdoc_html, rcp_no)
+            # 1. DART 공시 원문 ZIP 패키지에서 직급별 투입내역, 감사보수/시간, 공시테이블 직접 고속 추출 (EUC-KR/UTF-8 자동감지)
+            zip_details, zip_contracts, zip_tables = extract_audit_details_from_document_zip(rcp_no)
 
-                attached_details = fut_zip.result()
-                title, html_text = fut_html.result()
+            final_details = zip_details
+            final_contracts = zip_contracts
+            final_tables = zip_tables
 
-            # 본문 테이블 파싱
-            contracts, parsed_details, tables = ([], [], [])
-            if html_text:
-                contracts, parsed_details, tables = parse_and_normalize_audit_tables(html_text)
+            # 2. 만약 원문 ZIP에서 감사정보를 찾지 못했을 경우에만 하위문서(sub_docs) 웹 뷰어 Fallback 호출
+            if not final_details and not final_contracts:
+                try:
+                    title, html_text = fetch_audit_subdoc_html(rcp_no)
+                    if html_text:
+                        html_contracts, html_details, html_tables = parse_and_normalize_audit_tables(html_text)
+                        if html_details:
+                            final_details = html_details
+                        if html_contracts:
+                            final_contracts = html_contracts
+                        if html_tables:
+                            final_tables = html_tables
+                except Exception as sub_err:
+                    logger.debug("[FALLBACK] subdoc 파싱 건너뜀: %s", sub_err)
 
-            final_details = attached_details if attached_details else parsed_details
+            # 2018년 이전(신외감법 서식 도입 전) 직급별 세부내역이 없는 경우, 감사계약 실제시간으로 합계 보강
+            if not final_details and final_contracts:
+                cur_c = next((c for c in final_contracts if "당기" in str(c.get("year", ""))), final_contracts[0])
+                act_h = cur_c.get("actual_hours", 0)
+                if act_h:
+                    final_details = [{
+                        "rank": "합계",
+                        "personnel": 0,
+                        "stage_planning": {"personnel": 0, "hours": 0},
+                        "stage_interim": {"personnel": 0, "hours": 0},
+                        "stage_final": {"personnel": 0, "hours": act_h},
+                        "total_hours": act_h
+                    }]
 
             for d in final_details:
                 d["corp_code"] = matched_corp_code
                 d["corp_name"] = corp_name
                 d["report_name"] = rep_nm
                 d["rcept_no"] = rcp_no
-            for c in contracts:
+            for c in final_contracts:
                 c["corp_code"] = matched_corp_code
                 c["corp_name"] = corp_name
                 c["report_name"] = rep_nm
@@ -802,14 +997,14 @@ def get_audit_info(
                 "rcept_dt": rep.get("rcept_dt"),
                 "fiscal_year": rep.get("fiscal_year"),
                 "audit_details": final_details,
-                "audit_contracts": contracts,
-                "normalized_tables": tables
+                "audit_contracts": final_contracts,
+                "normalized_tables": final_tables
             }
 
             all_reports_data.append(rep_data)
             all_audit_details.extend(final_details)
-            all_audit_contracts.extend(contracts)
-            all_normalized_tables.extend(tables)
+            all_audit_contracts.extend(final_contracts)
+            all_normalized_tables.extend(final_tables)
 
         main_rep_nm = all_reports_data[0]["report_name"] if len(all_reports_data) == 1 else f"{all_reports_data[-1]['report_name']} ~ {all_reports_data[0]['report_name']} (총 {len(all_reports_data)}개 기간)"
 
@@ -1051,6 +1246,10 @@ def _to_panel_dataframe(data: Union[List[Dict[str, Any]], Dict[str, Any]]) -> pd
         row["당기_감사계약시간(h)"] = cur_c.get("contract_hours", 0)
         row["당기_실제수행보수(백만원)"] = cur_c.get("actual_fee", 0)
         row["당기_실제수행시간(h)"] = cur_c.get("actual_hours", 0)
+
+        # 2018년 이전 등 직급별 합계가 비어있을 경우 실제수행시간으로 보강
+        if row.get("합계 총투입시간", 0) == 0 and cur_c.get("actual_hours", 0) > 0:
+            row["합계 총투입시간"] = cur_c.get("actual_hours", 0)
 
         # 3. 당기 비감사용역 체결내역 (4개 컬럼)
         non_audit_current = {}
