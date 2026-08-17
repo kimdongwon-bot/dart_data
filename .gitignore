@@ -1,0 +1,28 @@
+# Python 가상환경
+venv/
+env/
+ENV/
+
+# 바이트코드 및 캐시
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# 환경변수 (API Key 노출 방지)
+.env
+
+# 로그 및 임시 파일
+*.log
+*.sqlite3
+*.csv
+*.zip
+.dart_fss/
+docs_cache/
+.api_usage.json
+
+# IDE 및 OS 설정 파일
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

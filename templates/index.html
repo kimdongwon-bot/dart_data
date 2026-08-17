@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Open DART 사업보고서 외부감사 실시내용 및 상장/외감 기업 데이터 추출 웹 애플리케이션">
+    <title>DART Audit & Corporate Data Extractor</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- 상단 헤더 -->
+        <header class="app-header">
+            <div class="header-content">
+                <h1>DART Audit & Corporate Data Extractor</h1>
+                <p class="subtitle">DART 공시 사업보고서 및 첨부 감사보고서 외부감사 실시내용 추출 솔루션</p>
+            </div>
+            <div class="header-right-group">
+                <div class="api-usage-badge" id="api-usage-badge" title="Open DART 일일 최대 40,000회 제한">
+                    <span class="badge-icon">📊</span>
+                    <span id="api-usage-text">오늘 API 호출: <strong>0</strong> / 40,000회 (잔여: 40,000회)</span>
+                </div>
+                <div class="system-status" id="system-status-container">
+                    <span class="status-indicator" id="status-dot"></span>
+                    <span class="status-text" id="status-text">서버 연결 확인 중...</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- 네비게이션 탭 (순서: 1. 일괄 추출 -> 2. 기업 목록 -> 3. 단일 기업 추출) -->
+        <nav class="nav-tabs">
+            <button class="tab-btn active" id="tab-batch-btn" type="button">시장별 / 다수 기업 일괄 추출</button>
+            <button class="tab-btn" id="tab-corp-btn" type="button">기업 목록 필터링</button>
+            <button class="tab-btn" id="tab-audit-btn" type="button">단일 기업 감사정보 추출</button>
+        </nav>
+
+        <!-- 에러 및 상태 알림 배너 -->
+        <div class="alert-banner hidden" id="alert-banner" role="alert">
+            <span class="alert-icon">⚠️</span>
+            <span class="alert-message" id="alert-message"></span>
+            <button class="alert-close-btn" id="alert-close-btn" type="button">&times;</button>
+        </div>
+
+        <!-- 탭 1 (전면): 시장별 / 다수 기업 일괄 추출 섹션 -->
+        <section class="tab-panel active" id="panel-batch">
+            <div class="card search-card">
+                <form id="batch-search-form" class="search-form">
+                    <div class="form-row">
+                        <div class="form-group flex-1">
+                            <label for="batch-target-type">추출 대상 선택</label>
+                            <select id="batch-target-type">
+                                <option value="market" selected>시장 전체 기준 (KOSPI / KOSDAQ / 상장사)</option>
+                                <option value="manual">여러 기업명 직접 입력 (쉼표 또는 줄바꿈)</option>
+                            </select>
+                        </div>
+                        <div class="form-group flex-1" id="batch-market-group">
+                            <label for="batch-market-select">시장 구분</label>
+                            <select id="batch-market-select">
+                                <option value="KOSPI" selected>유가증권시장 (KOSPI 상장사)</option>
+                                <option value="KOSDAQ">코스닥시장 (KOSDAQ 상장사)</option>
+                                <option value="LISTED">상장사 전체 (KOSPI + KOSDAQ)</option>
+                                <option value="UNLISTED">외감대상 / 비상장법인</option>
+                            </select>
+                        </div>
+                        <div class="form-group flex-1" id="batch-limit-group">
+                            <label for="batch-limit-select">추출 기업 수 (제한 여부)</label>
+                            <select id="batch-limit-select">
+                                <option value="all" selected>✨ 전체 추출 (시장 내 상장회사 전체 - 제한 없음)</option>
+                                <option value="10">상위 10개사 (빠른 테스트용)</option>
+                                <option value="30">상위 30개사</option>
+                                <option value="50">상위 50개사</option>
+                                <option value="100">상위 100개사</option>
+                                <option value="300">상위 300개사</option>
+                                <option value="500">상위 500개사</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-row hidden" id="batch-manual-group">
+                        <div class="form-group flex-1">
+                            <label for="batch-corps-textarea">기업명 목록 입력 (쉼표 또는 줄바꿈으로 구분)</label>
+                            <textarea id="batch-corps-textarea" rows="3" placeholder="예: 삼성전자, SK하이닉스, 현대자동차, LG전자, NAVER, 카카오"></textarea>
+                        </div>
+                    </div>
+
+                    <div class="form-row" style="margin-top: 6px;">
+                        <div class="form-group flex-1">
+                            <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+                                <input type="checkbox" id="batch-exclude-securities" checked style="width: auto; cursor: pointer;">
+                                <span><strong>상장 증권 제외:</strong> 스팩(SPAC), 리츠(REITs), ETF/ETN, 선박투자회사, 우선주 등을 제외하고 <strong>순수 일반 상장기업만 추출</strong></span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="form-row" style="margin-top: 10px;">
+                        <div class="form-group flex-1">
+                            <label for="batch-period-type">회계연도 기준 기간</label>
+                            <select id="batch-period-type">
+                                <option value="recent_1" selected>최근 1개년 (최신 보고서)</option>
+                                <option value="recent_3">최근 3개년 사업보고서</option>
+                                <option value="recent_5">최근 5개년 사업보고서</option>
+                                <option value="custom">직접 회계연도 설정</option>
+                            </select>
+                        </div>
+                        <div class="form-group flex-1 custom-period-group hidden" id="batch-custom-period-group">
+                            <label>시작 / 종료 회계연도</label>
+                            <div class="input-range-row">
+                                <input type="number" id="batch-start-year" placeholder="2021" min="2015" max="2030" value="2021">
+                                <span class="range-sep">~</span>
+                                <input type="number" id="batch-end-year" placeholder="2023" min="2015" max="2030" value="2023">
+                            </div>
+                        </div>
+                        <div class="form-group align-end flex-1">
+                            <button type="submit" id="batch-search-btn" class="primary-btn" style="width: 100%;">
+                                <span class="btn-text">🚀 다수 기업 고속 병렬 추출 시작</span>
+                                <span class="spinner hidden" id="batch-spinner"></span>
+                            </button>
+                        </div>
+                    </div>
+                </form>
+
+                <!-- 실시간 진행률 프로그레스 바 카드 -->
+                <div class="progress-card hidden" id="batch-progress-card" style="margin-top: 20px;">
+                    <div class="progress-header">
+                        <span class="progress-title" id="batch-progress-title">⚡ 8개 병렬 스레드로 고속 추출 중...</span>
+                        <span class="progress-percent" id="batch-progress-percent">0%</span>
+                    </div>
+                    <div class="progress-bar-track">
+                        <div class="progress-bar-fill" id="batch-progress-fill" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-stats-row">
+                        <span id="batch-progress-stats">0 / 0 기업 완료 (0개사 성공)</span>
+                        <span id="batch-progress-time">소요 시간: 0.0초</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 일괄 추출 결과 영역 -->
+            <div class="results-wrapper hidden" id="batch-results-wrapper">
+                <div class="results-header">
+                    <div class="result-title-group">
+                        <h2 id="batch-target-title">다수 기업 일괄 감사정보 결과</h2>
+                        <span class="badge count-badge" id="batch-count-badge">0개사 완료</span>
+                    </div>
+                    <!-- CSV 다운로드 버튼 2종 -->
+                    <div class="download-action-group">
+                        <button type="button" id="batch-download-raw-btn" class="download-btn secondary-btn">
+                            📥 원본 통합 CSV 다운로드 (Raw)
+                        </button>
+                        <button type="button" id="batch-download-long-btn" class="download-btn accent-btn">
+                            📊 Long-form 통합 CSV 다운로드 (Melt)
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 다수 기업 일괄 요약 테이블 -->
+                <div class="table-card">
+                    <h3>일괄 추출 기업별 감사시간 및 감사인 요약 현황</h3>
+                    <div class="table-responsive">
+                        <table class="data-table" id="batch-summary-table">
+                            <thead>
+                                <tr>
+                                    <th>회사명</th>
+                                    <th>사업보고서</th>
+                                    <th>감사인</th>
+                                    <th>총 투입인원(명)</th>
+                                    <th>총 감사투입시간(h)</th>
+                                    <th>감사계약보수(백만원)</th>
+                                    <th>실제감사시간(h)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="batch-summary-tbody">
+                                <!-- JS 동적 생성 -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 탭 2: 기업 목록 필터링 섹션 -->
+        <section class="tab-panel hidden" id="panel-corp">
+            <div class="card search-card">
+                <form id="corp-filter-form" class="filter-form">
+                    <div class="form-row">
+                        <div class="form-group flex-1">
+                            <label for="market-select">상장/외감 구분</label>
+                            <select id="market-select">
+                                <option value="ALL">전체 (상장 + 외감대상)</option>
+                                <option value="LISTED">상장사 전체 (KOSPI, KOSDAQ, KONEX)</option>
+                                <option value="UNLISTED" selected>비상장 / 외감대상 (기타법인)</option>
+                                <option value="KOSPI">유가증권시장 (KOSPI)</option>
+                                <option value="KOSDAQ">코스닥시장 (KOSDAQ)</option>
+                            </select>
+                        </div>
+                        <div class="form-group flex-1">
+                            <label for="limit-input">조회 건수 제한</label>
+                            <input type="number" id="limit-input" value="50" min="1" max="1000" step="10">
+                        </div>
+                        <div class="form-group align-end">
+                            <button type="submit" id="corp-filter-btn" class="primary-btn">
+                                <span class="btn-text">기업 목록 조회</span>
+                                <span class="spinner hidden" id="corp-spinner"></span>
+                            </button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+
+            <!-- 기업 목록 결과 영역 -->
+            <div class="results-wrapper hidden" id="corp-results-wrapper">
+                <div class="results-header">
+                    <div class="result-title-group">
+                        <h2>기업 목록 조회 결과</h2>
+                        <span class="badge count-badge" id="corp-count-badge">0건</span>
+                    </div>
+                    <!-- CSV 다운로드 버튼 2종 -->
+                    <div class="download-action-group">
+                        <button type="button" id="corp-download-raw-btn" class="download-btn secondary-btn">
+                            📥 원본 CSV 다운로드 (Raw)
+                        </button>
+                        <button type="button" id="corp-download-long-btn" class="download-btn accent-btn">
+                            📊 Long-form CSV 다운로드 (Melt)
+                        </button>
+                    </div>
+                </div>
+
+                <div class="table-card">
+                    <div class="table-responsive">
+                        <table class="data-table" id="corp-data-table">
+                            <thead>
+                                <tr>
+                                    <th>고유번호</th>
+                                    <th>회사명</th>
+                                    <th>종목코드</th>
+                                    <th>상장 여부</th>
+                                    <th>최종 변경일자</th>
+                                </tr>
+                            </thead>
+                            <tbody id="corp-table-tbody">
+                                <!-- JS 동적 생성 -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 탭 3 (후순위): 단일 기업 감사 실시내용 검색 섹션 -->
+        <section class="tab-panel hidden" id="panel-audit">
+            <div class="card search-card">
+                <form id="audit-search-form" class="search-form">
+                    <div class="form-row">
+                        <div class="form-group flex-2">
+                            <label for="audit-corp-input">기업명 또는 종목코드</label>
+                            <input 
+                                type="text" 
+                                id="audit-corp-input" 
+                                placeholder="예: 삼성전자 또는 005930" 
+                                required
+                                autocomplete="off"
+                            >
+                        </div>
+                        <div class="form-group flex-1">
+                            <label for="audit-period-type">회계연도 기준 기간</label>
+                            <select id="audit-period-type">
+                                <option value="recent_1" selected>최근 1개년 (최신 보고서)</option>
+                                <option value="recent_3">최근 3개년 사업보고서</option>
+                                <option value="recent_5">최근 5개년 사업보고서</option>
+                                <option value="custom">직접 회계연도 설정</option>
+                            </select>
+                        </div>
+                        <div class="form-group flex-1 custom-period-group hidden" id="custom-period-group">
+                            <label>시작 / 종료 회계연도</label>
+                            <div class="input-range-row">
+                                <input type="number" id="audit-start-year" placeholder="2021" min="2015" max="2030" value="2021">
+                                <span class="range-sep">~</span>
+                                <input type="number" id="audit-end-year" placeholder="2023" min="2015" max="2030" value="2023">
+                            </div>
+                        </div>
+                        <div class="form-group align-end">
+                            <button type="submit" id="audit-search-btn" class="primary-btn">
+                                <span class="btn-text">감사 정보 검색</span>
+                                <span class="spinner hidden" id="audit-spinner"></span>
+                            </button>
+                        </div>
+                    </div>
+                </form>
+                <div class="quick-sample-chips">
+                    <span class="chip-label">추천 예시:</span>
+                    <button type="button" class="sample-chip" data-query="삼성전자">삼성전자</button>
+                    <button type="button" class="sample-chip" data-query="SK하이닉스">SK하이닉스</button>
+                    <button type="button" class="sample-chip" data-query="현대자동차">현대자동차</button>
+                    <button type="button" class="sample-chip" data-query="LG전자">LG전자</button>
+                </div>
+            </div>
+
+            <!-- 감사 정보 결과 영역 -->
+            <div class="results-wrapper hidden" id="audit-results-wrapper">
+                <div class="results-header">
+                    <div class="result-title-group">
+                        <h2 id="audit-target-title">감사 정보 결과</h2>
+                        <span class="badge" id="audit-report-badge"></span>
+                    </div>
+                    <!-- CSV 다운로드 버튼 2종 -->
+                    <div class="download-action-group">
+                        <button type="button" id="audit-download-raw-btn" class="download-btn secondary-btn">
+                            📥 원본 CSV 다운로드 (Raw)
+                        </button>
+                        <button type="button" id="audit-download-long-btn" class="download-btn accent-btn">
+                            📊 Long-form CSV 다운로드 (Melt)
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 다기간 보고서 선택 탭 -->
+                <div class="report-tabs-bar hidden" id="report-tabs-bar">
+                    <!-- JS 동적 생성 -->
+                </div>
+
+                <!-- 1. 직급별 투입인원/시간 요약 테이블 -->
+                <div class="table-card" id="audit-summary-table-card">
+                    <h3 id="summary-table-title">1. 직급별 감사인 투입현황 및 감사시간 (외부감사 실시내용)</h3>
+                    <div class="table-responsive">
+                        <table class="data-table" id="audit-summary-table">
+                            <thead>
+                                <tr>
+                                    <th>감사참여자 직급 구분</th>
+                                    <th>투입 인원수(명)</th>
+                                    <th>분ㆍ반기검토 시간(h)</th>
+                                    <th>기말감사 시간(h)</th>
+                                    <th>총 감사투입시간(h)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="audit-summary-tbody">
+                                <!-- JS 동적 생성 -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- 2. 감사투입시간 및 감사보수 현황 -->
+                <div class="table-card" id="audit-contracts-card">
+                    <h3 id="contracts-table-title">2. 사업연도별 감사계약 및 실제수행내역 (보수 및 감사시간)</h3>
+                    <div class="table-responsive">
+                        <table class="data-table" id="audit-contracts-table">
+                            <thead>
+                                <tr>
+                                    <th rowspan="2">사업연도</th>
+                                    <th rowspan="2">감사인</th>
+                                    <th rowspan="2">감사 내용</th>
+                                    <th colspan="2">감사계약내역</th>
+                                    <th colspan="2">실제수행내역</th>
+                                </tr>
+                                <tr>
+                                    <th>계약 보수(백만원)</th>
+                                    <th>계약 시간(h)</th>
+                                    <th>실제 보수(백만원)</th>
+                                    <th>실제 시간(h)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="audit-contracts-tbody">
+                                <!-- JS 동적 생성 -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- 3. 정규화된 세부 공시 테이블들 -->
+                <div id="audit-normalized-tables-container" class="normalized-tables-container">
+                    <!-- JS 동적 생성 -->
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
