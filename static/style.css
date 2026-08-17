@@ -144,31 +144,46 @@ body {
 .nav-tabs {
     display: flex;
     gap: 8px;
-    margin-bottom: 20px;
+    margin-bottom: 24px;
+    background-color: #f1f5f9;
+    padding: 6px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-color);
 }
 
 .tab-btn {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     background: transparent;
     border: 1px solid transparent;
-    padding: 10px 20px;
-    font-size: 0.95rem;
+    padding: 12px 20px;
+    font-size: 0.98rem;
     font-weight: 600;
     color: var(--text-muted);
     border-radius: var(--radius-md);
     cursor: pointer;
     transition: all var(--transition-fast);
+    text-align: center;
+}
+
+.tab-btn .tab-icon {
+    font-size: 1.05rem;
 }
 
 .tab-btn:hover {
     color: var(--text-main);
-    background-color: rgba(226, 232, 240, 0.6);
+    background-color: rgba(255, 255, 255, 0.6);
 }
 
 .tab-btn.active {
     background-color: var(--bg-surface);
     color: var(--color-primary);
     border-color: var(--border-color);
-    box-shadow: var(--shadow-sm);
+    box-shadow: var(--shadow-md);
+    font-weight: 700;
 }
 
 /* Alert Banner */

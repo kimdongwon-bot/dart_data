@@ -28,10 +28,16 @@
         </header>
 
         <!-- 네비게이션 탭 (순서: 1. 일괄 추출 -> 2. 기업 목록 -> 3. 단일 기업 추출) -->
-        <nav class="nav-tabs">
-            <button class="tab-btn active" id="tab-batch-btn" type="button">시장별 / 다수 기업 일괄 추출</button>
-            <button class="tab-btn" id="tab-corp-btn" type="button">기업 목록 필터링</button>
-            <button class="tab-btn" id="tab-audit-btn" type="button">단일 기업 감사정보 추출</button>
+        <nav class="nav-tabs" role="tablist">
+            <button class="tab-btn active" id="tab-batch-btn" type="button" role="tab" aria-selected="true">
+                <span class="tab-icon">⚡</span> 시장별 / 다수 기업 일괄 추출
+            </button>
+            <button class="tab-btn" id="tab-corp-btn" type="button" role="tab" aria-selected="false">
+                <span class="tab-icon">🏢</span> 기업 목록 필터링
+            </button>
+            <button class="tab-btn" id="tab-audit-btn" type="button" role="tab" aria-selected="false">
+                <span class="tab-icon">🔍</span> 단일 기업 감사정보 추출
+            </button>
         </nav>
 
         <!-- 에러 및 상태 알림 배너 -->
