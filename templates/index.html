@@ -64,7 +64,9 @@
                             <select id="batch-market-select">
                                 <option value="KOSPI" selected>유가증권시장 (KOSPI 상장사)</option>
                                 <option value="KOSDAQ">코스닥시장 (KOSDAQ 상장사)</option>
-                                <option value="LISTED">상장사 전체 (KOSPI + KOSDAQ)</option>
+                                <option value="KONEX">코넥스 시장 상장</option>
+                                <option value="KOSPI_KOSDAQ">유가증권시장과 코스닥시장 상장</option>
+                                <option value="ALL_LISTED">유가증권시장, 코스닥시장, 코넥스시장 상장</option>
                                 <option value="UNLISTED">외감대상 / 비상장법인</option>
                             </select>
                         </div>
@@ -193,10 +195,12 @@
                             <label for="market-select">상장/외감 구분</label>
                             <select id="market-select">
                                 <option value="ALL">전체 (상장 + 외감대상)</option>
-                                <option value="LISTED">상장사 전체 (KOSPI, KOSDAQ, KONEX)</option>
-                                <option value="UNLISTED" selected>비상장 / 외감대상 (기타법인)</option>
+                                <option value="KOSPI_KOSDAQ">유가증권시장과 코스닥시장 상장</option>
+                                <option value="ALL_LISTED">유가증권시장, 코스닥시장, 코넥스시장 상장</option>
                                 <option value="KOSPI">유가증권시장 (KOSPI)</option>
                                 <option value="KOSDAQ">코스닥시장 (KOSDAQ)</option>
+                                <option value="KONEX">코넥스 시장 상장</option>
+                                <option value="UNLISTED" selected>외감대상 / 비상장법인 (기타법인)</option>
                             </select>
                         </div>
                         <div class="form-group flex-1">

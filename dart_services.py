@@ -344,20 +344,26 @@ def get_corporation_list(
         corp_cls = cls_map.get(corp_code, "E")
         is_listed = bool(corp.get("stock_code"))
 
-        # 1. 시장별 정확한 분류 필터링 (중복 방지)
+        # 1. 시장별 정확한 분류 필터링 (상호 배타적 / 완벽 격리)
         if market_upper in ("KOSPI", "유가증권", "유가증권시장"):
             if corp_cls != "Y":
                 continue
         elif market_upper in ("KOSDAQ", "코스닥", "코스닥시장"):
             if corp_cls != "K":
                 continue
-        elif market_upper in ("KONEX", "코넥스", "코넥스시장"):
+        elif market_upper in ("KONEX", "코넥스", "코넥스시장", "코넥스 시장 상장"):
             if corp_cls != "N":
                 continue
-        elif market_upper in ("LISTED", "상장", "상장사"):
+        elif market_upper in ("KOSPI_KOSDAQ", "유가증권시장과 코스닥시장 상장", "유가증권과 코스닥", "유가증권과 코스닥 상장"):
+            # 유가증권시장(Y) + 코스닥시장(K)
+            if corp_cls not in ("Y", "K"):
+                continue
+        elif market_upper in ("ALL_LISTED", "LISTED", "유가증권시장, 코스닥시장, 코넥스시장 상장", "상장사 전체", "상장"):
+            # 유가증권시장(Y) + 코스닥시장(K) + 코넥스시장(N)
             if corp_cls not in ("Y", "K", "N") and not is_listed:
                 continue
-        elif market_upper in ("UNLISTED", "외감", "외감대상", "기타", "비상장"):
+        elif market_upper in ("UNLISTED", "외감", "외감대상", "기타", "비상장", "외감대상 / 비상장법인", "외감대상/비상장법인"):
+            # 유가증권시장(Y), 코스닥시장(K), 코넥스시장(N) 및 종목코드 보유 상장기업을 엄격히 완전 배제
             if corp_cls in ("Y", "K", "N") or is_listed:
                 continue
 
@@ -1102,7 +1108,17 @@ def get_batch_audit_info(
             except Exception as exc:
                 batch_errors.append(f"[{c_name}] {str(exc)}")
 
-    summary_title = f"{market} 상장사 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
+    market_labels = {
+        "KOSPI": "유가증권시장(KOSPI)",
+        "KOSDAQ": "코스닥시장(KOSDAQ)",
+        "KONEX": "코넥스 시장 상장",
+        "KOSPI_KOSDAQ": "유가증권시장과 코스닥시장 상장",
+        "ALL_LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
+        "LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
+        "UNLISTED": "외감대상 / 비상장법인"
+    }
+    m_label = market_labels.get(market, market)
+    summary_title = f"{m_label} 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
     if corp_queries:
         summary_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
 

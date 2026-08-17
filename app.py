@@ -288,7 +288,17 @@ def api_batch_audit_stream():
                     batch_errors.append(f"[{c_name}] {str(exc)}")
 
         total_time = round(time.time() - t_start, 1)
-        summary_title = f"{market} 상장사 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
+        market_labels = {
+            "KOSPI": "유가증권시장(KOSPI)",
+            "KOSDAQ": "코스닥시장(KOSDAQ)",
+            "KONEX": "코넥스 시장 상장",
+            "KOSPI_KOSDAQ": "유가증권시장과 코스닥시장 상장",
+            "ALL_LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
+            "LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
+            "UNLISTED": "외감대상 / 비상장법인"
+        }
+        m_label = market_labels.get(market, market)
+        summary_title = f"{m_label} 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
         if corp_queries:
             summary_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
 
