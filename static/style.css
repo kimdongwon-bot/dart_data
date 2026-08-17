@@ -1,39 +1,45 @@
 /* ==========================================================================
-   DART Audit & Corporate Data Extractor - Style System
-   Vanilla CSS (Modern, Responsive, Clean Design)
+   DART Audit & Corporate Data Extractor - Premium Dark Theme System
+   Vanilla CSS (Modern, Responsive, Sleek Slate Dark Aesthetic)
    ========================================================================== */
 
 :root {
-    /* Color Palette */
-    --color-primary: #1e3a8a;       /* Deep Navy / Trust */
-    --color-primary-hover: #172554;
-    --color-accent: #0284c7;        /* Vibrant Sky Blue */
+    /* Color Palette - Premium Slate & Sky Accent */
+    --color-primary: #38bdf8;          /* Bright Sky Blue for Dark Theme Headings */
+    --color-primary-hover: #7dd3fc;
+    --color-accent: #0284c7;           /* Vibrant Cyan/Sky Blue for Buttons */
     --color-accent-hover: #0369a1;
-    --color-success: #059669;       /* Emerald */
-    --color-warning: #d97706;       /* Amber */
-    --color-danger: #dc2626;        /* Rose Red */
+    --color-success: #10b981;          /* Emerald Green */
+    --color-success-bg: rgba(16, 185, 129, 0.15);
+    --color-warning: #f59e0b;          /* Amber */
+    --color-warning-bg: rgba(245, 158, 11, 0.15);
+    --color-danger: #f43f5e;           /* Rose Red */
+    --color-danger-bg: rgba(244, 63, 94, 0.15);
     
-    /* Neutral & Backgrounds */
-    --bg-page: #f8fafc;
-    --bg-surface: #ffffff;
-    --bg-subtle: #f1f5f9;
-    --border-color: #e2e8f0;
-    --border-focus: #93c5fd;
+    /* Neutral & Background Surfaces */
+    --bg-page: #0b0f19;                /* Deep Charcoal Canvas */
+    --bg-surface: #131b2e;             /* Primary Elevated Card Container */
+    --bg-surface-elevated: #182238;    /* Higher Elevation Cards */
+    --bg-subtle: #1c263c;              /* Secondary / Hover Surface */
+    --bg-input: #0e1424;               /* Deep Input Background */
+    --border-color: #24314c;           /* Crisp Slate Border */
+    --border-subtle: #1e293b;
+    --border-focus: #38bdf8;           /* Focus Ring */
 
     /* Text Colors */
-    --text-main: #0f172a;
-    --text-muted: #64748b;
-    --text-light: #94a3b8;
-    --text-inverse: #ffffff;
+    --text-main: #f8fafc;              /* Crisp White Text */
+    --text-muted: #94a3b8;             /* Slate Muted Text */
+    --text-light: #64748b;             /* Dimmed Tertiary Text */
+    --text-inverse: #0b0f19;
 
     /* Typography & Spacing */
-    --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --radius-sm: 6px;
     --radius-md: 10px;
     --radius-lg: 14px;
-    --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
-    --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.03);
+    --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 4px 8px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -2px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 10px 20px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.4);
     --transition-fast: 0.15s ease;
     --transition-normal: 0.25s ease;
 }
@@ -52,10 +58,11 @@ body {
     line-height: 1.6;
     padding: 24px 16px;
     min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
 }
 
 .app-container {
-    max-width: 1200px;
+    max-width: 1240px;
     margin: 0 auto;
 }
 
@@ -96,9 +103,9 @@ body {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    background-color: #eff6ff;
-    color: #1e40af;
-    border: 1px solid #bfdbfe;
+    background-color: rgba(56, 189, 248, 0.1);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.25);
     padding: 6px 14px;
     border-radius: 9999px;
     font-size: 0.85rem;
@@ -107,7 +114,7 @@ body {
 }
 
 .api-usage-badge strong {
-    color: #1d4ed8;
+    color: #7dd3fc;
     font-weight: 700;
 }
 
@@ -116,6 +123,8 @@ body {
     align-items: center;
     gap: 8px;
     background-color: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
     padding: 6px 14px;
     border-radius: 9999px;
     font-size: 0.85rem;
@@ -126,18 +135,18 @@ body {
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background-color: #94a3b8;
+    background-color: #64748b;
     display: inline-block;
 }
 
 .status-indicator.online {
     background-color: var(--color-success);
-    box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.2);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
 }
 
 .status-indicator.warning {
     background-color: var(--color-warning);
-    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.2);
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
 }
 
 /* Navigation Tabs */
@@ -145,7 +154,7 @@ body {
     display: flex;
     gap: 8px;
     margin-bottom: 24px;
-    background-color: #f1f5f9;
+    background-color: #0e1424;
     padding: 6px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-color);
@@ -175,7 +184,7 @@ body {
 
 .tab-btn:hover {
     color: var(--text-main);
-    background-color: rgba(255, 255, 255, 0.6);
+    background-color: var(--bg-subtle);
 }
 
 .tab-btn.active {
@@ -216,9 +225,9 @@ body {
     display: flex;
     align-items: center;
     gap: 12px;
-    background-color: #fef2f2;
-    color: var(--color-danger);
-    border: 1px solid #fecaca;
+    background-color: #2a1215;
+    color: #fecdd3;
+    border: 1px solid #881337;
     padding: 12px 18px;
     border-radius: var(--radius-md);
     margin-bottom: 20px;
@@ -241,7 +250,7 @@ body {
     background: none;
     border: none;
     font-size: 1.3rem;
-    color: var(--color-danger);
+    color: #fecdd3;
     cursor: pointer;
     line-height: 1;
 }
@@ -298,7 +307,7 @@ textarea {
     font-size: 0.95rem;
     font-family: inherit;
     color: var(--text-main);
-    background-color: var(--bg-surface);
+    background-color: var(--bg-input);
     outline: none;
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
@@ -310,8 +319,13 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.15);
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+}
+
+select option {
+    background-color: var(--bg-surface);
+    color: var(--text-main);
 }
 
 .input-action-row {
@@ -330,19 +344,20 @@ button {
     justify-content: center;
     gap: 8px;
     padding: 11px 24px;
-    background-color: var(--color-primary);
-    color: var(--text-inverse);
-    border: none;
+    background-color: #0284c7;
+    color: #ffffff;
+    border: 1px solid #0369a1;
     border-radius: var(--radius-md);
     font-size: 0.95rem;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color var(--transition-fast), transform 0.05s ease;
+    transition: background-color var(--transition-fast), transform 0.05s ease, box-shadow var(--transition-fast);
 }
 
 .primary-btn:hover {
-    background-color: var(--color-primary-hover);
+    background-color: #0369a1;
+    box-shadow: 0 2px 10px rgba(2, 132, 199, 0.35);
 }
 
 .primary-btn:active {
@@ -350,24 +365,36 @@ button {
 }
 
 .secondary-btn {
-    background-color: #ffffff;
+    background-color: var(--bg-subtle);
     color: var(--text-main);
     border: 1px solid var(--border-color);
+    padding: 11px 20px;
+    border-radius: var(--radius-md);
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all var(--transition-fast);
 }
 
 .secondary-btn:hover {
-    background-color: var(--bg-subtle);
-    border-color: #cbd5e1;
+    background-color: var(--bg-surface-elevated);
+    border-color: #38bdf8;
 }
 
 .accent-btn {
-    background-color: var(--color-accent);
-    color: var(--text-inverse);
+    background-color: #0284c7;
+    color: #ffffff;
     border: none;
+    padding: 11px 20px;
+    border-radius: var(--radius-md);
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color var(--transition-fast);
 }
 
 .accent-btn:hover {
-    background-color: var(--color-accent-hover);
+    background-color: #0369a1;
 }
 
 .download-btn {
@@ -423,6 +450,7 @@ button {
 .report-tab-pill {
     background-color: var(--bg-subtle);
     border: 1px solid var(--border-color);
+    color: var(--text-muted);
     padding: 6px 14px;
     border-radius: 9999px;
     font-size: 0.85rem;
@@ -432,12 +460,20 @@ button {
 }
 
 .report-tab-pill:hover {
-    background-color: #e2e8f0;
+    background-color: var(--bg-surface-elevated);
+    color: var(--text-main);
+}
+
+.report-tab-pill.active {
+    background-color: #0284c7;
+    color: #ffffff;
+    border-color: #0369a1;
+    font-weight: 600;
 }
 
 /* Progress Bar & Real-time Status */
 .progress-card {
-    background-color: var(--bg-subtle);
+    background-color: #0e1424;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     padding: 16px 20px;
@@ -460,13 +496,13 @@ button {
 .progress-percent {
     font-size: 1rem;
     font-weight: 700;
-    color: var(--color-accent);
+    color: #38bdf8;
 }
 
 .progress-bar-track {
     width: 100%;
     height: 10px;
-    background-color: #cbd5e1;
+    background-color: #1e293b;
     border-radius: 9999px;
     overflow: hidden;
     margin-bottom: 8px;
@@ -474,7 +510,7 @@ button {
 
 .progress-bar-fill {
     height: 100%;
-    background: linear-gradient(90deg, var(--color-accent), #38bdf8);
+    background: linear-gradient(90deg, #0284c7, #38bdf8);
     border-radius: 9999px;
     transition: width 0.2s ease;
 }
@@ -512,8 +548,9 @@ button {
 }
 
 .sample-chip:hover {
-    background-color: #e2e8f0;
-    border-color: #cbd5e1;
+    background-color: var(--bg-surface-elevated);
+    border-color: #38bdf8;
+    color: #38bdf8;
 }
 
 /* Results Area */
@@ -543,11 +580,13 @@ button {
 .result-title-group h2 {
     font-size: 1.3rem;
     font-weight: 700;
+    color: var(--text-main);
 }
 
 .badge {
-    background-color: #e0f2fe;
-    color: var(--color-accent-hover);
+    background-color: rgba(56, 189, 248, 0.12);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.3);
     padding: 4px 10px;
     border-radius: 9999px;
     font-size: 0.82rem;
@@ -555,8 +594,9 @@ button {
 }
 
 .count-badge {
-    background-color: #dcfce7;
-    color: var(--color-success);
+    background-color: rgba(16, 185, 129, 0.15);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
 /* Tables */
@@ -589,24 +629,29 @@ button {
 
 .data-table th,
 .data-table td {
-    padding: 10px 14px;
+    padding: 11px 14px;
     border: 1px solid var(--border-color);
 }
 
 .data-table thead th {
-    background-color: #f8fafc;
-    color: #334155;
+    background-color: #172236;
+    color: #cbd5e1;
     font-weight: 600;
     text-align: center;
     vertical-align: middle;
 }
 
+.data-table tbody tr {
+    background-color: var(--bg-surface);
+    color: var(--text-main);
+}
+
 .data-table tbody tr:nth-child(even) {
-    background-color: #fafbfd;
+    background-color: #0e1524;
 }
 
 .data-table tbody tr:hover {
-    background-color: #f1f5f9;
+    background-color: #1a253c;
 }
 
 .data-table td.num {
