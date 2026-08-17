@@ -190,10 +190,18 @@ document.addEventListener("DOMContentLoaded", () => {
     // Tab Switching (3 Tabs)
     // ==========================================
     function switchTab(activeBtn, activePanel) {
-        [tabAuditBtn, tabBatchBtn, tabCorpBtn].forEach(b => b.classList.remove("active"));
-        [panelAudit, panelBatch, panelCorp].forEach(p => p.classList.add("hidden"));
+        [tabAuditBtn, tabBatchBtn, tabCorpBtn].forEach(b => {
+            b.classList.remove("active");
+            b.setAttribute("aria-selected", "false");
+        });
+        [panelAudit, panelBatch, panelCorp].forEach(p => {
+            p.classList.remove("active");
+            p.classList.add("hidden");
+        });
         activeBtn.classList.add("active");
+        activeBtn.setAttribute("aria-selected", "true");
         activePanel.classList.remove("hidden");
+        activePanel.classList.add("active");
         hideAlert();
     }
 

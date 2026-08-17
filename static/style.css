@@ -186,6 +186,31 @@ body {
     font-weight: 700;
 }
 
+/* Global Hidden & Tab Panel Visibility */
+.hidden {
+    display: none !important;
+}
+
+.tab-panel {
+    display: none;
+}
+
+.tab-panel.active {
+    display: block;
+    animation: fadeIn 0.2s ease-in-out;
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
 /* Alert Banner */
 .alert-banner {
     display: flex;
