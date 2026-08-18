@@ -217,105 +217,178 @@ def api_batch_audit_stream():
 
     def generate_events():
         t_start = time.time()
+        dart_services.prevent_sleep()
+        dart_services.init_batch_jsonl_session(backup_previous=True)
 
-        if corp_queries:
-            target_corps = [q.strip() for q in corp_queries if q.strip()]
-            if limit is not None and limit > 0:
-                target_corps = target_corps[:limit]
-        else:
-            corp_list_res = dart_services.get_corporation_list(
-                market=market,
-                limit=limit if (limit and limit > 0) else None,
-                exclude_securities=exclude_securities
-            )
-            target_corps = [c["corp_name"] for c in corp_list_res.get("corporations", [])]
-
-        total_corps = len(target_corps)
-        yield f"data: {json.dumps({'type': 'init', 'total': total_corps, 'market': market})}\n\n"
-
-        if total_corps == 0:
-            yield f"data: {json.dumps({'type': 'complete', 'total': 0, 'successful': 0, 'reports': []})}\n\n"
-            return
-
-        all_reports = []
-        processed_corps = []
-        batch_errors = []
-
-        def _fetch_one_corp(c_query: str) -> Dict[str, Any]:
-            try:
-                return dart_services.get_audit_info(
-                    corp_name_or_query=c_query,
-                    start_year=start_year,
-                    end_year=end_year,
-                    period_type=period_type
+        try:
+            if corp_queries:
+                target_corps = [q.strip() for q in corp_queries if q.strip()]
+                if limit is not None and limit > 0:
+                    target_corps = target_corps[:limit]
+            else:
+                corp_list_res = dart_services.get_corporation_list(
+                    market=market,
+                    limit=limit if (limit and limit > 0) else None,
+                    exclude_securities=exclude_securities
                 )
-            except Exception as exc:
-                return {"corp_name": c_query, "reports": [], "errors": [str(exc)]}
+                target_corps = [c["corp_name"] for c in corp_list_res.get("corporations", [])]
 
-        max_workers = min(10, max(4, total_corps))
-        completed_count = 0
+            total_corps = len(target_corps)
+            yield f"data: {json.dumps({'type': 'init', 'total': total_corps, 'market': market})}\n\n"
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_corp = {executor.submit(_fetch_one_corp, c): c for c in target_corps}
-            for future in concurrent.futures.as_completed(future_to_corp):
-                c_name = future_to_corp[future]
-                completed_count += 1
+            if total_corps == 0:
+                yield f"data: {json.dumps({'type': 'complete', 'total': 0, 'successful': 0, 'reports': []})}\n\n"
+                return
+
+            all_reports = []
+            processed_corps = []
+            batch_errors = []
+
+            def _fetch_one_corp(c_query: str) -> Dict[str, Any]:
                 try:
-                    info = future.result()
-                    reps = info.get("reports", [])
-                    if reps:
-                        all_reports.extend(reps)
-                        processed_corps.append(info.get("corp_name", c_name))
-                    elif info.get("errors"):
-                        batch_errors.extend(info.get("errors", []))
-
-                    percent = round((completed_count / total_corps) * 100, 1)
-                    elapsed = round(time.time() - t_start, 1)
-
-                    event_payload = {
-                        "type": "progress",
-                        "current": completed_count,
-                        "total": total_corps,
-                        "percent": percent,
-                        "corp_name": info.get("corp_name", c_name),
-                        "reports_count": len(reps),
-                        "successful_so_far": len(processed_corps),
-                        "elapsed_sec": elapsed,
-                        "new_reports": reps
-                    }
-                    yield f"data: {json.dumps(event_payload, ensure_ascii=False)}\n\n"
+                    return dart_services.get_audit_info(
+                        corp_name_or_query=c_query,
+                        start_year=start_year,
+                        end_year=end_year,
+                        period_type=period_type
+                    )
                 except Exception as exc:
-                    batch_errors.append(f"[{c_name}] {str(exc)}")
+                    return {"corp_name": c_query, "reports": [], "errors": [str(exc)]}
 
-        total_time = round(time.time() - t_start, 1)
-        market_labels = {
-            "KOSPI": "유가증권시장(KOSPI)",
-            "KOSDAQ": "코스닥시장(KOSDAQ)",
-            "KONEX": "코넥스 시장 상장",
-            "KOSPI_KOSDAQ": "유가증권시장과 코스닥시장 상장",
-            "ALL_LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
-            "LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
-            "UNLISTED": "외감대상 / 비상장법인"
-        }
-        m_label = market_labels.get(market, market)
-        summary_title = f"{m_label} 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
-        if corp_queries:
-            summary_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
+            max_workers = min(10, max(4, total_corps))
+            completed_count = 0
 
-        final_data = {
-            "corp_name": summary_title,
-            "report_name": f"{period_type} ({start_year or ''}~{end_year or ''})",
-            "processed_corps": processed_corps,
-            "total_requested": total_corps,
-            "total_successful": len(processed_corps),
-            "reports": all_reports,
-            "errors": batch_errors,
-            "elapsed_sec": total_time
-        }
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                future_to_corp = {executor.submit(_fetch_one_corp, c): c for c in target_corps}
+                for future in concurrent.futures.as_completed(future_to_corp):
+                    c_name = future_to_corp[future]
+                    completed_count += 1
+                    try:
+                        info = future.result()
+                        reps = info.get("reports", [])
+                        resolved_cname = info.get("corp_name", c_name)
+                        
+                        # 1. 즉시 로컬 JSONL 파일에 1줄 append (fsync)
+                        dart_services.append_batch_jsonl_record({
+                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "corp_name": resolved_cname,
+                            "reports_count": len(reps),
+                            "reports": reps,
+                            "error": info.get("errors", [None])[0] if info.get("errors") else None
+                        })
 
-        yield f"data: {json.dumps({'type': 'complete', 'final_data': final_data}, ensure_ascii=False)}\n\n"
+                        if reps:
+                            all_reports.extend(reps)
+                            processed_corps.append(resolved_cname)
+                        elif info.get("errors"):
+                            batch_errors.extend(info.get("errors", []))
+
+                        percent = round((completed_count / total_corps) * 100, 1)
+                        elapsed = round(time.time() - t_start, 1)
+
+                        event_payload = {
+                            "type": "progress",
+                            "current": completed_count,
+                            "total": total_corps,
+                            "percent": percent,
+                            "corp_name": resolved_cname,
+                            "reports_count": len(reps),
+                            "successful_so_far": len(processed_corps),
+                            "elapsed_sec": elapsed,
+                            "new_reports": reps
+                        }
+
+                        # 체크포인트 디스크 실시간 경량 저장 (O(1) 메타데이터만 기록, 실제 데이터는 JSONL에 O(1) append됨)
+                        market_labels = {
+                            "KOSPI": "유가증권시장(KOSPI)",
+                            "KOSDAQ": "코스닥시장(KOSDAQ)",
+                            "KONEX": "코넥스 시장 상장",
+                            "KOSPI_KOSDAQ": "유가증권시장과 코스닥시장 상장",
+                            "ALL_LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
+                            "LISTED": "유가증권시장, 코스닥시장, 코넥스시장 상장",
+                            "UNLISTED": "외감대상 / 비상장법인"
+                        }
+                        m_label = market_labels.get(market, market)
+                        cur_title = f"{m_label} 일괄 감사정보 ({len(processed_corps)}개사 완료, {len(all_reports)}개 보고서)"
+                        if corp_queries:
+                            cur_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
+
+                        checkpoint_payload = {
+                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "is_finished": False,
+                            "current": completed_count,
+                            "total": total_corps,
+                            "percent": percent,
+                            "elapsed_sec": elapsed,
+                            "market": market,
+                            "market_title": cur_title,
+                            "report_title": f"{period_type} ({start_year or ''}~{end_year or ''})",
+                            "successful_count": len(processed_corps),
+                            "errors_count": len(batch_errors)
+                        }
+                        dart_services.save_batch_checkpoint(checkpoint_payload)
+
+                        yield f"data: {json.dumps(event_payload, ensure_ascii=False)}\n\n"
+                    except Exception as exc:
+                        batch_errors.append(f"[{c_name}] {str(exc)}")
+
+            total_time = round(time.time() - t_start, 1)
+            summary_title = f"{m_label} 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
+            if corp_queries:
+                summary_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
+
+            final_data = {
+                "corp_name": summary_title,
+                "report_name": f"{period_type} ({start_year or ''}~{end_year or ''})",
+                "processed_corps": processed_corps,
+                "total_requested": total_corps,
+                "total_successful": len(processed_corps),
+                "reports": all_reports,
+                "errors": batch_errors,
+                "elapsed_sec": total_time
+            }
+
+            # 최종 완료 체크포인트 저장 (경량 메타데이터)
+            dart_services.save_batch_checkpoint({
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "is_finished": True,
+                "current": total_corps,
+                "total": total_corps,
+                "percent": 100.0,
+                "elapsed_sec": total_time,
+                "market": market,
+                "market_title": summary_title,
+                "report_title": f"{period_type} ({start_year or ''}~{end_year or ''})",
+                "successful_count": len(processed_corps),
+                "errors_count": len(batch_errors)
+            })
+
+            yield f"data: {json.dumps({'type': 'complete', 'final_data': final_data}, ensure_ascii=False)}\n\n"
+
+        finally:
+            dart_services.allow_sleep()
 
     return Response(generate_events(), mimetype="text/event-stream")
+
+
+@app.route("/api/batch-checkpoint", methods=["GET"])
+def api_get_batch_checkpoint():
+    """
+    최근 실행 중이거나 완료된 일괄 다운로드 체크포인트 데이터를 반환합니다.
+    """
+    checkpoint = dart_services.load_batch_checkpoint()
+    if not checkpoint:
+        return jsonify({"has_checkpoint": False, "checkpoint": None}), 200
+    return jsonify({"has_checkpoint": True, "checkpoint": checkpoint}), 200
+
+
+@app.route("/api/batch-checkpoint/clear", methods=["POST"])
+def api_clear_batch_checkpoint():
+    """
+    저장된 체크포인트를 초기화합니다.
+    """
+    dart_services.clear_batch_checkpoint()
+    return jsonify({"success": True, "message": "체크포인트가 초기화되었습니다."}), 200
 
 
 @app.route("/api/corp-list", methods=["POST"])

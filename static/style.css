@@ -255,6 +255,50 @@ body {
     line-height: 1;
 }
 
+/* Checkpoint Banner */
+.checkpoint-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    background-color: #0c2d48;
+    color: #bae6fd;
+    border: 1px solid #0284c7;
+    padding: 14px 20px;
+    border-radius: var(--radius-md);
+    margin-bottom: 20px;
+    font-size: 0.94rem;
+    box-shadow: 0 4px 12px rgba(2, 132, 199, 0.15);
+    flex-wrap: wrap;
+}
+
+.checkpoint-banner.hidden {
+    display: none !important;
+}
+
+.checkpoint-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 280px;
+}
+
+.checkpoint-icon {
+    font-size: 1.2rem;
+}
+
+.checkpoint-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.sm-btn {
+    padding: 8px 14px;
+    font-size: 0.86rem;
+}
+
 /* Cards & Forms */
 .card {
     background-color: var(--bg-surface);

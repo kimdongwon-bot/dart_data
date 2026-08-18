@@ -1,9 +1,11 @@
+import ctypes
 import io
 import json
 import logging
 import os
 import re
 import threading
+import time
 import warnings
 import zipfile
 import xml.etree.ElementTree as ET
@@ -20,6 +22,244 @@ from urllib3.util import Retry
 
 load_dotenv()
 logger = logging.getLogger(__name__)
+
+# --- Windows 시스템 절전 모드 방지 (Keep-Awake) ---
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_AWAYMODE_REQUIRED = 0x00000040
+
+def prevent_sleep():
+    """배치 작업 또는 대량 다운로드 중 Windows 시스템 절전 모드(Sleep) 진입 방지"""
+    if os.name == "nt":
+        try:
+            ctypes.windll.kernel32.SetThreadExecutionState(
+                ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED
+            )
+            logger.info("[POWER] Windows 시스템 절전 방지(Keep-Awake) 모드 활성화됨")
+        except Exception as e:
+            logger.warning("[POWER] 절전 방지 활성화 실패: %s", e)
+
+def allow_sleep():
+    """작업 완료 후 기본 절전 상태로 복원"""
+    if os.name == "nt":
+        try:
+            ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+            logger.info("[POWER] Windows 시스템 기본 절전 상태 복원됨")
+        except Exception as e:
+            logger.warning("[POWER] 절전 모드 복원 실패: %s", e)
+
+
+# --- 로컬 디스크 캐시, 체크포인트 및 실시간 JSONL 스트림 파일 관리 ---
+_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs_cache")
+os.makedirs(_CACHE_DIR, exist_ok=True)
+_CHECKPOINT_FILE = os.path.join(_CACHE_DIR, "batch_checkpoint.json")
+_CHECKPOINT_LOCK = threading.Lock()
+
+_JSONL_FILE = os.path.join(_CACHE_DIR, "batch_stream_results.jsonl")
+_JSONL_LOCK = threading.Lock()
+
+
+def init_batch_jsonl_session(backup_previous: bool = True):
+    """
+    새로운 일괄 추출 시작 시 기존 JSONL 파일이 있으면 타임스탬프 백업 후 초기화
+    """
+    with _JSONL_LOCK:
+        if os.path.exists(_JSONL_FILE) and os.path.getsize(_JSONL_FILE) > 0:
+            if backup_previous:
+                try:
+                    ts = time.strftime("%Y%m%d_%H%M%S")
+                    bak_file = os.path.join(_CACHE_DIR, f"batch_stream_results_{ts}.jsonl.bak")
+                    import shutil
+                    shutil.copy2(_JSONL_FILE, bak_file)
+                    logger.info("[JSONL] 기존 JSONL 결과 백업 완료: %s", bak_file)
+                except Exception as e:
+                    logger.warning("[JSONL] 백업 실패: %s", e)
+        # 빈 파일로 초기화
+        try:
+            with open(_JSONL_FILE, "w", encoding="utf-8") as f:
+                pass
+        except Exception as e:
+            logger.warning("[JSONL] 파일 초기화 실패: %s", e)
+
+
+def append_batch_jsonl_record(record: Dict[str, Any]):
+    """
+    기업 1개 완료 시마다 즉시 JSONL 파일에 1줄(line) append 및 버퍼 플러시
+    (네트워크 단절, 절전 모드, 비정상 종료 시에도 디스크에 완벽 보존)
+    """
+    with _JSONL_LOCK:
+        try:
+            line_str = json.dumps(record, ensure_ascii=False) + "\n"
+            with open(_JSONL_FILE, "a", encoding="utf-8") as f:
+                f.write(line_str)
+                f.flush()
+        except Exception as e:
+            logger.warning("[JSONL] 실시간 레코드 저장 실패: %s", e)
+
+
+def load_reports_from_jsonl() -> Optional[Dict[str, Any]]:
+    """
+    로컬에 저장된 batch_stream_results.jsonl 파일을 파싱하여 전체 보고서 및 기업 데이터를 재구성
+    """
+    with _JSONL_LOCK:
+        if not os.path.exists(_JSONL_FILE) or os.path.getsize(_JSONL_FILE) == 0:
+            return None
+        
+        all_reports = []
+        processed_corps = []
+        errors = []
+        timestamp = ""
+
+        try:
+            with open(_JSONL_FILE, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                        c_name = row.get("corp_name")
+                        reps = row.get("reports", [])
+                        err = row.get("error")
+                        row_ts = row.get("timestamp")
+                        if row_ts:
+                            timestamp = row_ts
+
+                        if reps:
+                            all_reports.extend(reps)
+                            if c_name and c_name not in processed_corps:
+                                processed_corps.append(c_name)
+                        elif err:
+                            errors.append(f"[{c_name}] {err}")
+                    except Exception:
+                        continue
+
+            if not all_reports and not processed_corps:
+                return None
+
+            return {
+                "timestamp": timestamp or time.strftime("%Y-%m-%d %H:%M:%S"),
+                "total_successful": len(processed_corps),
+                "total_requested": len(processed_corps) + len(errors),
+                "corp_name": f"일괄 감사정보 ({len(processed_corps)}개사 완료, {len(all_reports)}개 보고서)",
+                "report_name": "일괄 감사 데이터",
+                "processed_corps": processed_corps,
+                "reports": all_reports,
+                "errors": errors,
+                "elapsed_sec": 0
+            }
+        except Exception as e:
+            logger.warning("[JSONL] 데이터 로드 실패: %s", e)
+            return None
+
+
+def save_batch_checkpoint(checkpoint_data: Dict[str, Any]):
+    """배치 진행 요약 메타데이터를 체크포인트 파일에 경량 저장 (O(1) 비용)"""
+    with _CHECKPOINT_LOCK:
+        try:
+            tmp_file = _CHECKPOINT_FILE + ".tmp"
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(checkpoint_data, f, ensure_ascii=False)
+            if os.path.exists(_CHECKPOINT_FILE):
+                os.remove(_CHECKPOINT_FILE)
+            os.rename(tmp_file, _CHECKPOINT_FILE)
+        except Exception as e:
+            logger.warning("[CHECKPOINT] 체크포인트 저장 실패: %s", e)
+
+def load_batch_checkpoint() -> Optional[Dict[str, Any]]:
+    """
+    저장된 체크포인트 메타데이터와 JSONL 파일의 실제 보고서 데이터를 결합하여 복원
+    """
+    with _CHECKPOINT_LOCK:
+        cp_meta = None
+        if os.path.exists(_CHECKPOINT_FILE):
+            try:
+                with open(_CHECKPOINT_FILE, "r", encoding="utf-8") as f:
+                    cp_meta = json.load(f)
+            except Exception as e:
+                logger.warning("[CHECKPOINT] 체크포인트 로드 실패: %s", e)
+        
+        jsonl_res = load_reports_from_jsonl()
+        if not jsonl_res and not cp_meta:
+            return None
+        
+        if not jsonl_res:
+            return cp_meta
+        
+        # 메타데이터와 JSONL 데이터 병합
+        is_finished = cp_meta.get("is_finished", False) if cp_meta else False
+        timestamp = (cp_meta.get("timestamp") if cp_meta else None) or jsonl_res.get("timestamp")
+        market = cp_meta.get("market") if cp_meta else ""
+        elapsed_sec = cp_meta.get("elapsed_sec", 0) if cp_meta else 0
+
+        # 복원된 final_data 구성
+        if cp_meta and cp_meta.get("market_title"):
+            jsonl_res["corp_name"] = cp_meta["market_title"]
+        if cp_meta and cp_meta.get("report_title"):
+            jsonl_res["report_name"] = cp_meta["report_title"]
+        jsonl_res["elapsed_sec"] = elapsed_sec
+
+        return {
+            "timestamp": timestamp,
+            "is_finished": is_finished,
+            "current": cp_meta.get("current", jsonl_res.get("total_successful", 0)) if cp_meta else jsonl_res.get("total_successful", 0),
+            "total": cp_meta.get("total", jsonl_res.get("total_requested", 0)) if cp_meta else jsonl_res.get("total_requested", 0),
+            "percent": cp_meta.get("percent", 0) if cp_meta else 0,
+            "elapsed_sec": elapsed_sec,
+            "market": market,
+            "final_data": jsonl_res
+        }
+
+def clear_batch_checkpoint():
+    """체크포인트 및 JSONL 파일 삭제"""
+    with _CHECKPOINT_LOCK:
+        if os.path.exists(_CHECKPOINT_FILE):
+            try:
+                os.remove(_CHECKPOINT_FILE)
+            except Exception as e:
+                logger.warning("[CHECKPOINT] 체크포인트 삭제 실패: %s", e)
+    with _JSONL_LOCK:
+        if os.path.exists(_JSONL_FILE):
+            try:
+                os.remove(_JSONL_FILE)
+            except Exception as e:
+                logger.warning("[JSONL] JSONL 삭제 실패: %s", e)
+
+def _get_audit_cache_key(corp_code: str, period_type: str, start_year: Optional[int], end_year: Optional[int]) -> str:
+    s_y = start_year if start_year is not None else "none"
+    e_y = end_year if end_year is not None else "none"
+    return f"audit_{corp_code}_{period_type}_{s_y}_{e_y}.json"
+
+def _load_cached_audit_info(corp_code: str, period_type: str, start_year: Optional[int], end_year: Optional[int]) -> Optional[Dict[str, Any]]:
+    if not corp_code:
+        return None
+    cache_name = _get_audit_cache_key(corp_code, period_type, start_year, end_year)
+    cache_path = os.path.join(_CACHE_DIR, cache_name)
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if data and (data.get("reports") or data.get("errors")):
+                    return data
+        except Exception as e:
+            logger.debug("[CACHE] 캐시 파일 읽기 실패: %s", e)
+    return None
+
+def _save_cached_audit_info(corp_code: str, period_type: str, start_year: Optional[int], end_year: Optional[int], data: Dict[str, Any]):
+    if not corp_code or not data:
+        return
+    cache_name = _get_audit_cache_key(corp_code, period_type, start_year, end_year)
+    cache_path = os.path.join(_CACHE_DIR, cache_name)
+    try:
+        tmp_path = cache_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        if os.path.exists(cache_path):
+            os.remove(cache_path)
+        os.rename(tmp_path, cache_path)
+    except Exception as e:
+        logger.debug("[CACHE] 캐시 파일 저장 실패: %s", e)
+
 
 # 1. 인메모리 고유번호 목록 캐시 & 스레드 락
 _CORP_CODE_CACHE: Optional[List[Dict[str, Optional[str]]]] = None
@@ -979,6 +1219,15 @@ def get_audit_info(
     elif period_type == "custom":
         count = None
 
+    # 0. 고유번호 확인 및 디스크 캐시 조회
+    matched_corp = lookup_corp_fast(corp_name_or_query)
+    matched_corp_code = matched_corp["corp_code"] if matched_corp else ""
+    if matched_corp_code:
+        cached_res = _load_cached_audit_info(matched_corp_code, period_type, start_year, end_year)
+        if cached_res:
+            logger.info("[CACHE-HIT] '%s' (%s) 디스크 캐시에서 즉시 반환", corp_name_or_query, matched_corp_code)
+            return cached_res
+
     try:
         biz_reports, corp_name = find_business_reports(
             corp_name_or_query,
@@ -987,13 +1236,14 @@ def get_audit_info(
             count=count
         )
 
-        # 회사코드(corp_code) O(1) 즉시 매핑
-        matched_corp = lookup_corp_fast(corp_name or corp_name_or_query)
-        matched_corp_code = matched_corp["corp_code"] if matched_corp else ""
+        # 회사코드(corp_code) 재확인
+        if not matched_corp_code:
+            matched_corp = lookup_corp_fast(corp_name or corp_name_or_query)
+            matched_corp_code = matched_corp["corp_code"] if matched_corp else ""
 
         if not biz_reports:
             errors.append(f"'{corp_name_or_query}' 기업의 해당 기간 사업보고서를 찾을 수 없습니다.")
-            return {
+            no_data_res = {
                 "corp_code": matched_corp_code,
                 "corp_name": corp_name or corp_name_or_query,
                 "report_name": None,
@@ -1003,6 +1253,9 @@ def get_audit_info(
                 "normalized_tables": [],
                 "errors": errors
             }
+            if matched_corp_code:
+                _save_cached_audit_info(matched_corp_code, period_type, start_year, end_year, no_data_res)
+            return no_data_res
 
         all_reports_data = []
         all_audit_details = []
@@ -1084,7 +1337,7 @@ def get_audit_info(
         logger.info("[RESPONSE] 외부감사 다기간 정보 파싱 완료: %s -> 총 %d개 보고서 (%d건 세부)",
                     corp_name, len(all_reports_data), len(all_audit_details))
 
-        return {
+        final_result = {
             "corp_code": matched_corp_code,
             "corp_name": corp_name,
             "report_name": main_rep_nm,
@@ -1094,6 +1347,11 @@ def get_audit_info(
             "normalized_tables": all_reports_data[0]["normalized_tables"] if all_reports_data else [],
             "errors": errors
         }
+
+        if matched_corp_code:
+            _save_cached_audit_info(matched_corp_code, period_type, start_year, end_year, final_result)
+
+        return final_result
 
     except Exception as e:
         logger.error("[ERROR] 외부감사 정보 조회 중 에러 발생: %s", str(e), exc_info=True)

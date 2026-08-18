@@ -47,6 +47,18 @@
             <button class="alert-close-btn" id="alert-close-btn" type="button">&times;</button>
         </div>
 
+        <!-- 이전 수집 데이터 복원 및 이어받기 알림 배너 -->
+        <div class="checkpoint-banner hidden" id="checkpoint-banner" role="alert">
+            <div class="checkpoint-info">
+                <span class="checkpoint-icon">💾</span>
+                <span class="checkpoint-message" id="checkpoint-message">이전에 수집된 일괄 추출 데이터가 보관되어 있습니다.</span>
+            </div>
+            <div class="checkpoint-actions">
+                <button class="primary-btn sm-btn" id="checkpoint-restore-btn" type="button">📊 결과 복원 및 CSV 다운로드</button>
+                <button class="secondary-btn sm-btn" id="checkpoint-clear-btn" type="button">🗑️ 기록 초기화</button>
+            </div>
+        </div>
+
         <!-- 탭 1 (전면): 시장별 / 다수 기업 일괄 추출 섹션 -->
         <section class="tab-panel active" id="panel-batch">
             <div class="card search-card">

@@ -14,7 +14,30 @@ document.addEventListener("DOMContentLoaded", () => {
         selectedReportIndex: 0,
         currentBatchData: null,
         currentCorpData: null,
+        checkpointData: null
     };
+
+    let wakeLockSentinel = null;
+
+    async function requestWakeLock() {
+        if ("wakeLock" in navigator) {
+            try {
+                wakeLockSentinel = await navigator.wakeLock.request("screen");
+                console.log("[POWER] 브라우저 Screen Wake Lock 활성화 성공 (화면 꺼짐 및 절전 방지)");
+            } catch (err) {
+                console.warn("[POWER] Wake Lock 활성화 실패:", err);
+            }
+        }
+    }
+
+    function releaseWakeLock() {
+        if (wakeLockSentinel) {
+            wakeLockSentinel.release().then(() => {
+                wakeLockSentinel = null;
+                console.log("[POWER] 브라우저 Screen Wake Lock 해제");
+            }).catch(e => console.warn(e));
+        }
+    }
 
     // ==========================================
     // DOM Elements
@@ -24,6 +47,12 @@ document.addEventListener("DOMContentLoaded", () => {
     const alertBanner = document.getElementById("alert-banner");
     const alertMessage = document.getElementById("alert-message");
     const alertCloseBtn = document.getElementById("alert-close-btn");
+
+    // Checkpoint Banner Elements
+    const checkpointBanner = document.getElementById("checkpoint-banner");
+    const checkpointMessage = document.getElementById("checkpoint-message");
+    const checkpointRestoreBtn = document.getElementById("checkpoint-restore-btn");
+    const checkpointClearBtn = document.getElementById("checkpoint-clear-btn");
 
     // Navigation Tabs (3 Tabs)
     const tabAuditBtn = document.getElementById("tab-audit-btn");
@@ -455,6 +484,14 @@ document.addEventListener("DOMContentLoaded", () => {
         batchProgressStats.textContent = "병렬 스레드 가동 및 기업 목록 초기화 중...";
         batchProgressTime.textContent = "소요 시간: 0.0초";
 
+        // 절전 모드 방지
+        await requestWakeLock();
+
+        // 스트림 중단 대비 인메모리 수집기
+        const accumulatedReports = [];
+        const accumulatedCorps = new Set();
+        let lastReportTitle = "일괄 감사정보 추출";
+
         try {
             const res = await fetch("/api/batch-audit-stream", {
                 method: "POST",
@@ -492,9 +529,12 @@ document.addEventListener("DOMContentLoaded", () => {
                             batchProgressStats.textContent = `${event.current} / ${event.total} 기업 완료 (${event.successful_so_far}개사 성공) - ${event.corp_name}`;
                             batchProgressTime.textContent = `소요 시간: ${event.elapsed_sec}초`;
 
-                            // 실시간 요약 테이블 행 추가
+                            // 실시간 요약 테이블 행 추가 및 로컬 누적
                             if (event.new_reports && event.new_reports.length > 0) {
                                 event.new_reports.forEach(rep => {
+                                    accumulatedReports.push(rep);
+                                    if (rep.corp_name) accumulatedCorps.add(rep.corp_name);
+
                                     const tr = document.createElement("tr");
                                     const corpNm = rep.corp_name || event.corp_name || "-";
                                     const repNm = rep.report_name || "-";
@@ -537,13 +577,114 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         } catch (err) {
             console.error("[ERROR] 일괄 감사 정보 스트리밍 에러:", err);
-            showAlert("일괄 추출 중 네트워크 연결이 끊어졌거나 오류가 발생했습니다.");
+
+            // 비정상 종료 시에도 지금까지 수집된 데이터를 보존하여 바로 다운로드 가능하게 유지
+            if (accumulatedReports.length > 0) {
+                const rescuedData = {
+                    corp_name: `부분 수집 일괄 감사정보 (${accumulatedCorps.size}개사 완료, ${accumulatedReports.length}개 보고서)`,
+                    report_name: `${payload.period_type} (${payload.start_year || ''}~${payload.end_year || ''})`,
+                    processed_corps: Array.from(accumulatedCorps),
+                    total_requested: payload.limit || accumulatedCorps.size,
+                    total_successful: accumulatedCorps.size,
+                    reports: accumulatedReports,
+                    errors: [`연결 중단됨: ${err.message}`],
+                    elapsed_sec: 0
+                };
+                state.currentBatchData = rescuedData;
+                batchCountBadge.textContent = `${accumulatedCorps.size}개사 수집됨 (다운로드 가능)`;
+                showAlert(`네트워크 연결이 일시 중단되었으나, 지금까지 수집된 ${accumulatedCorps.size}개사 (${accumulatedReports.length}개 보고서) 데이터는 보존되었습니다. 우측 상단 CSV 다운로드 버튼으로 즉시 저장할 수 있습니다.`);
+            } else {
+                showAlert("일괄 추출 중 네트워크 연결이 끊어졌거나 오류가 발생했습니다.");
+            }
         } finally {
+            releaseWakeLock();
             batchSearchBtn.disabled = false;
             batchSpinner.classList.add("hidden");
             updateApiUsageBadge();
+            checkCheckpoint();
         }
     });
+
+    // ==========================================
+    // Checkpoint Management (Resume & Restore)
+    // ==========================================
+    async function checkCheckpoint() {
+        try {
+            const res = await fetch("/api/batch-checkpoint");
+            const data = await res.json();
+            if (data.has_checkpoint && data.checkpoint && data.checkpoint.final_data) {
+                const cp = data.checkpoint;
+                const reportsCount = cp.final_data.reports?.length || 0;
+                const corpsCount = cp.final_data.processed_corps?.length || 0;
+
+                if (reportsCount > 0) {
+                    state.checkpointData = cp.final_data;
+                    const statusStr = cp.is_finished ? "추출 완료" : "진행 중단";
+                    checkpointMessage.innerHTML = `<strong>[${statusStr}]</strong> 이전에 수집된 일괄 감사 데이터(<strong>${corpsCount}개사, ${reportsCount}개 보고서</strong>, 저장시각: ${cp.timestamp || '-'})가 디스크에 안전하게 보관되어 있습니다.`;
+                    checkpointBanner.classList.remove("hidden");
+                    return;
+                }
+            }
+            checkpointBanner.classList.add("hidden");
+        } catch (err) {
+            console.warn("[CHECKPOINT] 체크포인트 확인 실패:", err);
+        }
+    }
+
+    checkpointRestoreBtn.addEventListener("click", () => {
+        if (!state.checkpointData) return;
+        state.currentBatchData = state.checkpointData;
+        renderBatchDataFromCheckpoint(state.checkpointData);
+        showAlert("💾 이전 체크포인트 데이터를 성공적으로 복원했습니다. CSV 다운로드가 가능합니다.");
+    });
+
+    checkpointClearBtn.addEventListener("click", async () => {
+        try {
+            await fetch("/api/batch-checkpoint/clear", { method: "POST" });
+            checkpointBanner.classList.add("hidden");
+            state.checkpointData = null;
+            showAlert("체크포인트 기록이 초기화되었습니다.");
+        } catch (err) {
+            console.error("체크포인트 초기화 실패:", err);
+        }
+    });
+
+    function renderBatchDataFromCheckpoint(data) {
+        batchProgressCard.classList.add("hidden");
+        batchResultsWrapper.classList.remove("hidden");
+        batchSummaryTbody.innerHTML = "";
+
+        batchTargetTitle.textContent = data.corp_name || "복원된 일괄 감사정보";
+        batchCountBadge.textContent = `${data.total_successful || data.processed_corps?.length || 0}개사 완료`;
+
+        if (data.reports && data.reports.length > 0) {
+            data.reports.forEach(rep => {
+                const tr = document.createElement("tr");
+                const corpNm = rep.corp_name || "-";
+                const repNm = rep.report_name || "-";
+
+                const currentContract = rep.audit_contracts?.find(c => String(c.year).includes("당기")) || rep.audit_contracts?.[0] || {};
+                const auditor = currentContract.auditor || "-";
+                const contractFee = currentContract.contract_fee || 0;
+                const actualHours = currentContract.actual_hours || 0;
+
+                const totalRank = rep.audit_details?.find(d => d.rank.includes("합계")) || {};
+                const totalPersonnel = totalRank.personnel || 0;
+                const totalHours = totalRank.total_hours || 0;
+
+                tr.innerHTML = `
+                    <td><strong>${corpNm}</strong></td>
+                    <td>${repNm}</td>
+                    <td class="center">${auditor}</td>
+                    <td class="num">${formatNumber(totalPersonnel)}</td>
+                    <td class="num"><strong style="color: #0284c7;">${formatNumber(totalHours)}</strong></td>
+                    <td class="num">${formatNumber(contractFee)}</td>
+                    <td class="num"><strong>${formatNumber(actualHours)}</strong></td>
+                `;
+                batchSummaryTbody.appendChild(tr);
+            });
+        }
+    }
 
     // ==========================================
     // 3. Corporate List Filter
@@ -690,6 +831,7 @@ document.addEventListener("DOMContentLoaded", () => {
         handleDownload(state.currentCorpData, "long", `DART_${market}_기업목록`);
     });
 
-    // Initial Health Check
+    // Initial Health Check & Checkpoint Load
     checkServerHealth();
+    checkCheckpoint();
 });
