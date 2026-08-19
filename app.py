@@ -240,7 +240,7 @@ def api_batch_audit_stream():
                 yield f"data: {json.dumps({'type': 'complete', 'total': 0, 'successful': 0, 'reports': []})}\n\n"
                 return
 
-            all_reports = []
+            total_reports_count = 0
             processed_corps = []
             batch_errors = []
 
@@ -278,7 +278,7 @@ def api_batch_audit_stream():
                         })
 
                         if reps:
-                            all_reports.extend(reps)
+                            total_reports_count += len(reps)
                             processed_corps.append(resolved_cname)
                         elif info.get("errors"):
                             batch_errors.extend(info.get("errors", []))
@@ -294,6 +294,7 @@ def api_batch_audit_stream():
                             "corp_name": resolved_cname,
                             "reports_count": len(reps),
                             "successful_so_far": len(processed_corps),
+                            "total_reports_so_far": total_reports_count,
                             "elapsed_sec": elapsed,
                             "new_reports": reps
                         }
@@ -309,9 +310,9 @@ def api_batch_audit_stream():
                             "UNLISTED": "외감대상 / 비상장법인"
                         }
                         m_label = market_labels.get(market, market)
-                        cur_title = f"{m_label} 일괄 감사정보 ({len(processed_corps)}개사 완료, {len(all_reports)}개 보고서)"
+                        cur_title = f"{m_label} 일괄 감사정보 ({len(processed_corps)}개사 완료, {total_reports_count}개 보고서)"
                         if corp_queries:
-                            cur_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
+                            cur_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({total_reports_count}개 보고서)"
 
                         checkpoint_payload = {
                             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -324,6 +325,7 @@ def api_batch_audit_stream():
                             "market_title": cur_title,
                             "report_title": f"{period_type} ({start_year or ''}~{end_year or ''})",
                             "successful_count": len(processed_corps),
+                            "reports_count": total_reports_count,
                             "errors_count": len(batch_errors)
                         }
                         dart_services.save_batch_checkpoint(checkpoint_payload)
@@ -333,19 +335,20 @@ def api_batch_audit_stream():
                         batch_errors.append(f"[{c_name}] {str(exc)}")
 
             total_time = round(time.time() - t_start, 1)
-            summary_title = f"{m_label} 일괄 감사정보 (총 {len(processed_corps)}개 기업, {len(all_reports)}개 보고서)"
+            summary_title = f"{m_label} 일괄 감사정보 (총 {len(processed_corps)}개 기업, {total_reports_count}개 보고서)"
             if corp_queries:
-                summary_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({len(all_reports)}개 보고서)"
+                summary_title = f"선택 {len(processed_corps)}개사 일괄 감사정보 ({total_reports_count}개 보고서)"
 
             final_data = {
                 "corp_name": summary_title,
                 "report_name": f"{period_type} ({start_year or ''}~{end_year or ''})",
-                "processed_corps": processed_corps,
+                "processed_corps_count": len(processed_corps),
                 "total_requested": total_corps,
                 "total_successful": len(processed_corps),
-                "reports": all_reports,
-                "errors": batch_errors,
-                "elapsed_sec": total_time
+                "total_reports": total_reports_count,
+                "errors_count": len(batch_errors),
+                "elapsed_sec": total_time,
+                "has_batch_file": True
             }
 
             # 최종 완료 체크포인트 저장 (경량 메타데이터)
@@ -360,7 +363,9 @@ def api_batch_audit_stream():
                 "market_title": summary_title,
                 "report_title": f"{period_type} ({start_year or ''}~{end_year or ''})",
                 "successful_count": len(processed_corps),
-                "errors_count": len(batch_errors)
+                "reports_count": total_reports_count,
+                "errors_count": len(batch_errors),
+                "has_batch_file": True
             })
 
             yield f"data: {json.dumps({'type': 'complete', 'final_data': final_data}, ensure_ascii=False)}\n\n"
@@ -369,6 +374,35 @@ def api_batch_audit_stream():
             dart_services.allow_sleep()
 
     return Response(generate_events(), mimetype="text/event-stream")
+
+
+@app.route("/api/download-batch-csv", methods=["GET", "POST"])
+def api_download_batch_csv():
+    """
+    서버 로컬에 스트리밍 저장된 batch_stream_results.jsonl 파일로부터
+    브라우저 메모리 부하 없이 즉시 CSV를 고속 스트리밍 다운로드합니다.
+    """
+    req_args = request.args or {}
+    req_json = request.get_json(silent=True) or {}
+    download_type = req_args.get("type") or req_json.get("type", "long")
+    download_type = str(download_type).strip().lower()
+    base_filename = req_args.get("filename") or req_json.get("filename", "다수기업_외부감사_통합")
+    base_filename = str(base_filename).strip()
+
+    out_filename = f"{base_filename}_{download_type}.csv"
+    encoded_filename = urllib.parse.quote(out_filename)
+    headers = {
+        "Content-Type": "text/csv; charset=utf-8-sig",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
+        "Cache-Control": "no-cache"
+    }
+
+    logger.info("[RESPONSE] 서버 JSONL 기반 고속 CSV 스트리밍 다운로드 시작: %s", out_filename)
+    return Response(
+        dart_services.stream_batch_csv_from_jsonl(download_type),
+        headers=headers,
+        mimetype="text/csv"
+    )
 
 
 @app.route("/api/batch-checkpoint", methods=["GET"])

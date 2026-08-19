@@ -168,7 +168,7 @@ def save_batch_checkpoint(checkpoint_data: Dict[str, Any]):
 
 def load_batch_checkpoint() -> Optional[Dict[str, Any]]:
     """
-    저장된 체크포인트 메타데이터와 JSONL 파일의 실제 보고서 데이터를 결합하여 복원
+    저장된 체크포인트 메타데이터를 로드하여 복원 정보 반환 (경량 O(1))
     """
     with _CHECKPOINT_LOCK:
         cp_meta = None
@@ -179,36 +179,20 @@ def load_batch_checkpoint() -> Optional[Dict[str, Any]]:
             except Exception as e:
                 logger.warning("[CHECKPOINT] 체크포인트 로드 실패: %s", e)
         
-        jsonl_res = load_reports_from_jsonl()
-        if not jsonl_res and not cp_meta:
+        has_jsonl = os.path.exists(_JSONL_FILE) and os.path.getsize(_JSONL_FILE) > 0
+        if not cp_meta and not has_jsonl:
             return None
         
-        if not jsonl_res:
-            return cp_meta
+        if not cp_meta:
+            cp_meta = {
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "is_finished": False,
+                "successful_count": 0,
+                "market_title": "일괄 감사 데이터"
+            }
         
-        # 메타데이터와 JSONL 데이터 병합
-        is_finished = cp_meta.get("is_finished", False) if cp_meta else False
-        timestamp = (cp_meta.get("timestamp") if cp_meta else None) or jsonl_res.get("timestamp")
-        market = cp_meta.get("market") if cp_meta else ""
-        elapsed_sec = cp_meta.get("elapsed_sec", 0) if cp_meta else 0
-
-        # 복원된 final_data 구성
-        if cp_meta and cp_meta.get("market_title"):
-            jsonl_res["corp_name"] = cp_meta["market_title"]
-        if cp_meta and cp_meta.get("report_title"):
-            jsonl_res["report_name"] = cp_meta["report_title"]
-        jsonl_res["elapsed_sec"] = elapsed_sec
-
-        return {
-            "timestamp": timestamp,
-            "is_finished": is_finished,
-            "current": cp_meta.get("current", jsonl_res.get("total_successful", 0)) if cp_meta else jsonl_res.get("total_successful", 0),
-            "total": cp_meta.get("total", jsonl_res.get("total_requested", 0)) if cp_meta else jsonl_res.get("total_requested", 0),
-            "percent": cp_meta.get("percent", 0) if cp_meta else 0,
-            "elapsed_sec": elapsed_sec,
-            "market": market,
-            "final_data": jsonl_res
-        }
+        cp_meta["has_batch_file"] = has_jsonl
+        return cp_meta
 
 def clear_batch_checkpoint():
     """체크포인트 및 JSONL 파일 삭제"""
@@ -1485,9 +1469,169 @@ def convert_to_long_form_csv(data: Union[List[Dict[str, Any]], Dict[str, Any]]) 
     return "\ufeff" + df.to_csv(index=False)
 
 
+def extract_panel_row_from_report(rep: Dict[str, Any], default_corp_name: str = "-", default_corp_code: str = "-") -> Dict[str, Any]:
+    """
+    단일 보고서 딕셔너리로부터 40개 표준 패널 데이터 컬럼 딕셔너리를 추출합니다.
+    """
+    corp_code = rep.get("corp_code") or default_corp_code
+    corp_name = rep.get("corp_name") or default_corp_name
+    rep_name = rep.get("report_name", "")
+    f_yr = rep.get("fiscal_year")
+
+    if not f_yr:
+        m = re.search(r"\((\d{4})\.\d{1,2}\)", rep_name)
+        f_yr = m.group(1) if m else rep_name
+
+    row = {
+        "회사코드": corp_code,
+        "회사명": corp_name,
+        "연도": str(f_yr)
+    }
+
+    rank_names = [
+        "품질관리검토자(심리실 등)",
+        "담당이사(업무수행이사)",
+        "등록공인회계사",
+        "수습공인회계사",
+        "전산감사ㆍ세무 등 전문가",
+        "건설계약 등 수주산업전문가",
+        "합계"
+    ]
+
+    # 1. 직급별 감사인 투입현황 및 감사시간 (7개 직급 * 4개 항목 = 28개 컬럼)
+    details = rep.get("audit_details", [])
+    details_map = {}
+    for d in details:
+        rk = d.get("rank", "").strip()
+        details_map[rk] = d
+
+    for rk in rank_names:
+        d = details_map.get(rk, {})
+        if not d:
+            for k, v in details_map.items():
+                if (rk.startswith("품질") and "품질" in k) or \
+                   (rk.startswith("담당") and "담당" in k) or \
+                   (rk.startswith("등록") and "등록" in k) or \
+                   (rk.startswith("수습") and "수습" in k) or \
+                   (rk.startswith("전산") and ("전산" in k or "전문가" in k)) or \
+                   (rk.startswith("건설") and "건설" in k) or \
+                   (rk.startswith("합계") and "합계" in k):
+                    d = v
+                    break
+
+        interim_h = d.get("stage_interim", {}).get("hours", 0) if isinstance(d.get("stage_interim"), dict) else 0
+        final_h = d.get("stage_final", {}).get("hours", 0) if isinstance(d.get("stage_final"), dict) else 0
+        tot_h = d.get("total_hours", 0) or (interim_h + final_h)
+
+        row[f"{rk} 투입인원_명"] = d.get("personnel", 0)
+        row[f"{rk} 분반기검토_시간"] = interim_h
+        row[f"{rk} 기말감사_시간"] = final_h
+        row[f"{rk} 총투입시간"] = tot_h
+
+    # 2. 당기 감사계약 및 실제수행내역 (5개 컬럼)
+    contracts = rep.get("audit_contracts", [])
+    cur_c = {}
+    for c in contracts:
+        if "당기" in str(c.get("year", "")):
+            cur_c = c
+            break
+    if not cur_c and contracts:
+        cur_c = contracts[0]
+
+    row["당기_감사인"] = cur_c.get("auditor", "-")
+    row["당기_감사계약보수(백만원)"] = cur_c.get("contract_fee", 0)
+    row["당기_감사계약시간(h)"] = cur_c.get("contract_hours", 0)
+    row["당기_실제수행보수(백만원)"] = cur_c.get("actual_fee", 0)
+    row["당기_실제수행시간(h)"] = cur_c.get("actual_hours", 0)
+
+    # 2018년 이전 등 직급별 합계가 비어있을 경우 실제수행시간으로 보강
+    if row.get("합계 총투입시간", 0) == 0 and cur_c.get("actual_hours", 0) > 0:
+        row["합계 총투입시간"] = cur_c.get("actual_hours", 0)
+
+    # 3. 당기 비감사용역 체결내역 (4개 컬럼)
+    non_audit_current = {}
+    for tbl in rep.get("normalized_tables", []):
+        cols = " ".join(tbl.get("columns", []))
+        if any(kw in cols for kw in ["용역내용", "비감사", "계약체결일"]):
+            for r in tbl.get("data", []):
+                if "당기" in str(r.get("사업연도", "")):
+                    non_audit_current = r
+                    break
+            if non_audit_current:
+                break
+
+    row["비감사용역_용역내용"] = non_audit_current.get("용역내용", "-")
+    row["비감사용역_용역수행기간"] = non_audit_current.get("용역수행기간", "-")
+    row["비감사용역_용역보수(백만원)"] = non_audit_current.get("용역보수", "-")
+    row["비감사용역_비고"] = non_audit_current.get("비고", "-")
+
+    return row
+
+
+PANEL_CSV_FIELDNAMES = [
+    "회사코드", "회사명", "연도",
+    "품질관리검토자(심리실 등) 투입인원_명", "품질관리검토자(심리실 등) 분반기검토_시간", "품질관리검토자(심리실 등) 기말감사_시간", "품질관리검토자(심리실 등) 총투입시간",
+    "담당이사(업무수행이사) 투입인원_명", "담당이사(업무수행이사) 분반기검토_시간", "담당이사(업무수행이사) 기말감사_시간", "담당이사(업무수행이사) 총투입시간",
+    "등록공인회계사 투입인원_명", "등록공인회계사 분반기검토_시간", "등록공인회계사 기말감사_시간", "등록공인회계사 총투입시간",
+    "수습공인회계사 투입인원_명", "수습공인회계사 분반기검토_시간", "수습공인회계사 기말감사_시간", "수습공인회계사 총투입시간",
+    "전산감사ㆍ세무 등 전문가 투입인원_명", "전산감사ㆍ세무 등 전문가 분반기검토_시간", "전산감사ㆍ세무 등 전문가 기말감사_시간", "전산감사ㆍ세무 등 전문가 총투입시간",
+    "건설계약 등 수주산업전문가 투입인원_명", "건설계약 등 수주산업전문가 분반기검토_시간", "건설계약 등 수주산업전문가 기말감사_시간", "건설계약 등 수주산업전문가 총투입시간",
+    "합계 투입인원_명", "합계 분반기검토_시간", "합계 기말감사_시간", "합계 총투입시간",
+    "당기_감사인", "당기_감사계약보수(백만원)", "당기_감사계약시간(h)", "당기_실제수행보수(백만원)", "당기_실제수행시간(h)",
+    "비감사용역_용역내용", "비감사용역_용역수행기간", "비감사용역_용역보수(백만원)", "비감사용역_비고"
+]
+
+
+def stream_batch_csv_from_jsonl(csv_type: str = "long"):
+    """
+    batch_stream_results.jsonl 파일로부터 메모리 부하 없이 한 줄씩 스트리밍하여 CSV(BOM UTF-8-SIG) 바이트를 생성합니다.
+    """
+    import csv
+
+    # 1. UTF-8 BOM 바이트 출력
+    yield b"\xef\xbb\xbf"
+
+    header_buf = io.StringIO()
+    writer = csv.DictWriter(header_buf, fieldnames=PANEL_CSV_FIELDNAMES, extrasaction="ignore")
+    writer.writeheader()
+    yield header_buf.getvalue().encode("utf-8")
+
+    with _JSONL_LOCK:
+        if not os.path.exists(_JSONL_FILE) or os.path.getsize(_JSONL_FILE) == 0:
+            return
+
+        with open(_JSONL_FILE, "r", encoding="utf-8") as f:
+            chunk_buf = io.StringIO()
+            chunk_writer = csv.DictWriter(chunk_buf, fieldnames=PANEL_CSV_FIELDNAMES, extrasaction="ignore")
+            row_count = 0
+
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                    c_name = record.get("corp_name", "-")
+                    reports = record.get("reports", [])
+                    for rep in reports:
+                        row_dict = extract_panel_row_from_report(rep, default_corp_name=c_name)
+                        chunk_writer.writerow(row_dict)
+                        row_count += 1
+                        if row_count % 50 == 0:
+                            yield chunk_buf.getvalue().encode("utf-8")
+                            chunk_buf.seek(0)
+                            chunk_buf.truncate(0)
+                except Exception:
+                    continue
+
+            remaining = chunk_buf.getvalue()
+            if remaining:
+                yield remaining.encode("utf-8")
+
+
 def _to_panel_dataframe(data: Union[List[Dict[str, Any]], Dict[str, Any]]) -> pd.DataFrame:
     """
-    외부감사 데이터를 기업x연도별 1행, 42개 헤더를 가진 패널 데이터프레임으로 변환합니다.
+    외부감사 데이터를 기업x연도별 1행, 40개 헤더를 가진 패널 데이터프레임으로 변환합니다.
     """
     if isinstance(data, list):
         return pd.DataFrame(data)
@@ -1513,102 +1657,11 @@ def _to_panel_dataframe(data: Union[List[Dict[str, Any]], Dict[str, Any]]) -> pd
     if not reports_list:
         return pd.DataFrame()
 
-    rank_names = [
-        "품질관리검토자(심리실 등)",
-        "담당이사(업무수행이사)",
-        "등록공인회계사",
-        "수습공인회계사",
-        "전산감사ㆍ세무 등 전문가",
-        "건설계약 등 수주산업전문가",
-        "합계"
-    ]
-
     panel_rows = []
-
     for rep in reports_list:
-        corp_code = rep.get("corp_code") or data.get("corp_code", "-")
-        corp_name = rep.get("corp_name") or data.get("corp_name", "-")
-        rep_name = rep.get("report_name", "")
-        f_yr = rep.get("fiscal_year")
-
-        if not f_yr:
-            m = re.search(r"\((\d{4})\.\d{1,2}\)", rep_name)
-            f_yr = m.group(1) if m else rep_name
-
-        row = {
-            "회사코드": corp_code,
-            "회사명": corp_name,
-            "연도": str(f_yr)
-        }
-
-        # 1. 직급별 감사인 투입현황 및 감사시간 (7개 직급 * 4개 항목 = 28개 컬럼)
-        details = rep.get("audit_details", [])
-        details_map = {}
-        for d in details:
-            rk = d.get("rank", "").strip()
-            details_map[rk] = d
-
-        for rk in rank_names:
-            d = details_map.get(rk, {})
-            # 유사 매칭 fallback
-            if not d:
-                for k, v in details_map.items():
-                    if (rk.startswith("품질") and "품질" in k) or \
-                       (rk.startswith("담당") and "담당" in k) or \
-                       (rk.startswith("등록") and "등록" in k) or \
-                       (rk.startswith("수습") and "수습" in k) or \
-                       (rk.startswith("전산") and ("전산" in k or "전문가" in k)) or \
-                       (rk.startswith("건설") and "건설" in k) or \
-                       (rk.startswith("합계") and "합계" in k):
-                        d = v
-                        break
-
-            interim_h = d.get("stage_interim", {}).get("hours", 0) if isinstance(d.get("stage_interim"), dict) else 0
-            final_h = d.get("stage_final", {}).get("hours", 0) if isinstance(d.get("stage_final"), dict) else 0
-            tot_h = d.get("total_hours", 0) or (interim_h + final_h)
-
-            row[f"{rk} 투입인원_명"] = d.get("personnel", 0)
-            row[f"{rk} 분반기검토_시간"] = interim_h
-            row[f"{rk} 기말감사_시간"] = final_h
-            row[f"{rk} 총투입시간"] = tot_h
-
-        # 2. 당기 감사계약 및 실제수행내역 (5개 컬럼)
-        contracts = rep.get("audit_contracts", [])
-        cur_c = {}
-        for c in contracts:
-            if "당기" in str(c.get("year", "")):
-                cur_c = c
-                break
-        if not cur_c and contracts:
-            cur_c = contracts[0]
-
-        row["당기_감사인"] = cur_c.get("auditor", "-")
-        row["당기_감사계약보수(백만원)"] = cur_c.get("contract_fee", 0)
-        row["당기_감사계약시간(h)"] = cur_c.get("contract_hours", 0)
-        row["당기_실제수행보수(백만원)"] = cur_c.get("actual_fee", 0)
-        row["당기_실제수행시간(h)"] = cur_c.get("actual_hours", 0)
-
-        # 2018년 이전 등 직급별 합계가 비어있을 경우 실제수행시간으로 보강
-        if row.get("합계 총투입시간", 0) == 0 and cur_c.get("actual_hours", 0) > 0:
-            row["합계 총투입시간"] = cur_c.get("actual_hours", 0)
-
-        # 3. 당기 비감사용역 체결내역 (4개 컬럼)
-        non_audit_current = {}
-        for tbl in rep.get("normalized_tables", []):
-            cols = " ".join(tbl.get("columns", []))
-            if any(kw in cols for kw in ["용역내용", "비감사", "계약체결일"]):
-                for r in tbl.get("data", []):
-                    if "당기" in str(r.get("사업연도", "")):
-                        non_audit_current = r
-                        break
-                if non_audit_current:
-                    break
-
-        row["비감사용역_용역내용"] = non_audit_current.get("용역내용", "-")
-        row["비감사용역_용역수행기간"] = non_audit_current.get("용역수행기간", "-")
-        row["비감사용역_용역보수(백만원)"] = non_audit_current.get("용역보수", "-")
-        row["비감사용역_비고"] = non_audit_current.get("비고", "-")
-
+        c_code = rep.get("corp_code") or data.get("corp_code", "-")
+        c_name = rep.get("corp_name") or data.get("corp_name", "-")
+        row = extract_panel_row_from_report(rep, default_corp_name=c_name, default_corp_code=c_code)
         panel_rows.append(row)
 
     return pd.DataFrame(panel_rows)

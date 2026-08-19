@@ -526,15 +526,13 @@ document.addEventListener("DOMContentLoaded", () => {
                         } else if (event.type === "progress") {
                             batchProgressFill.style.width = `${event.percent}%`;
                             batchProgressPercent.textContent = `${event.percent}%`;
-                            batchProgressStats.textContent = `${event.current} / ${event.total} 기업 완료 (${event.successful_so_far}개사 성공) - ${event.corp_name}`;
+                            const repsCount = event.total_reports_so_far !== undefined ? event.total_reports_so_far : event.successful_so_far;
+                            batchProgressStats.textContent = `${event.current} / ${event.total} 기업 완료 (${event.successful_so_far}개사, ${repsCount}개 보고서) - ${event.corp_name}`;
                             batchProgressTime.textContent = `소요 시간: ${event.elapsed_sec}초`;
 
-                            // 실시간 요약 테이블 행 추가 및 로컬 누적
+                            // 실시간 요약 테이블 롤링 표시 (브라우저 메모리 부하 방지를 위해 최근 50개 행만 유지)
                             if (event.new_reports && event.new_reports.length > 0) {
                                 event.new_reports.forEach(rep => {
-                                    accumulatedReports.push(rep);
-                                    if (rep.corp_name) accumulatedCorps.add(rep.corp_name);
-
                                     const tr = document.createElement("tr");
                                     const corpNm = rep.corp_name || event.corp_name || "-";
                                     const repNm = rep.report_name || "-";
@@ -558,17 +556,26 @@ document.addEventListener("DOMContentLoaded", () => {
                                         <td class="num"><strong>${formatNumber(actualHours)}</strong></td>
                                     `;
                                     batchSummaryTbody.appendChild(tr);
+
+                                    // 최대 50행만 렌더링 유지 (오래된 행 DOM 제거하여 브라우저 메모리 랙 방지)
+                                    while (batchSummaryTbody.children.length > 50) {
+                                        batchSummaryTbody.removeChild(batchSummaryTbody.firstElementChild);
+                                    }
                                 });
                             }
                         } else if (event.type === "complete") {
                             batchProgressFill.style.width = "100%";
                             batchProgressPercent.textContent = "100%";
-                            batchProgressStats.textContent = `완료! 총 ${event.final_data?.total_successful || 0}개사 (${event.final_data?.reports?.length || 0}개 보고서) 추출 성공`;
-                            batchProgressTime.textContent = `총 소요 시간: ${event.final_data?.elapsed_sec || 0}초`;
-                            batchTargetTitle.textContent = event.final_data?.corp_name || "일괄 감사정보 추출 완료";
-                            batchCountBadge.textContent = `${event.final_data?.total_successful || 0}개사 완료`;
+                            const finalData = event.final_data || {};
+                            const succ = finalData.total_successful || 0;
+                            const totReps = finalData.total_reports || succ;
+                            batchProgressStats.textContent = `완료! 총 ${succ}개사 (${totReps}개 보고서) 추출 성공`;
+                            batchProgressTime.textContent = `총 소요 시간: ${finalData.elapsed_sec || 0}초`;
+                            batchTargetTitle.textContent = finalData.corp_name || "일괄 감사정보 추출 완료";
+                            batchCountBadge.textContent = `${succ}개사 완료`;
 
-                            state.currentBatchData = event.final_data;
+                            state.currentBatchData = finalData;
+                            showAlert(`🎉 일괄 데이터 수집이 완료되었습니다! (${succ}개사, ${totReps}개 보고서) 상단 'CSV 다운로드' 버튼으로 서버에서 1초 만에 즉시 다운로드하실 수 있습니다.`);
                         }
                     } catch (pErr) {
                         console.warn("[WARN] SSE 청크 파싱 건너뜀:", pErr);
@@ -577,25 +584,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         } catch (err) {
             console.error("[ERROR] 일괄 감사 정보 스트리밍 에러:", err);
-
-            // 비정상 종료 시에도 지금까지 수집된 데이터를 보존하여 바로 다운로드 가능하게 유지
-            if (accumulatedReports.length > 0) {
-                const rescuedData = {
-                    corp_name: `부분 수집 일괄 감사정보 (${accumulatedCorps.size}개사 완료, ${accumulatedReports.length}개 보고서)`,
-                    report_name: `${payload.period_type} (${payload.start_year || ''}~${payload.end_year || ''})`,
-                    processed_corps: Array.from(accumulatedCorps),
-                    total_requested: payload.limit || accumulatedCorps.size,
-                    total_successful: accumulatedCorps.size,
-                    reports: accumulatedReports,
-                    errors: [`연결 중단됨: ${err.message}`],
-                    elapsed_sec: 0
-                };
-                state.currentBatchData = rescuedData;
-                batchCountBadge.textContent = `${accumulatedCorps.size}개사 수집됨 (다운로드 가능)`;
-                showAlert(`네트워크 연결이 일시 중단되었으나, 지금까지 수집된 ${accumulatedCorps.size}개사 (${accumulatedReports.length}개 보고서) 데이터는 보존되었습니다. 우측 상단 CSV 다운로드 버튼으로 즉시 저장할 수 있습니다.`);
-            } else {
-                showAlert("일괄 추출 중 네트워크 연결이 끊어졌거나 오류가 발생했습니다.");
-            }
+            showAlert(`네트워크 연결이 일시 중단되었거나 오류가 발생했습니다. (지금까지 처리된 데이터는 서버 디스크에 자동 보존되어 있으므로 상단 CSV 다운로드 또는 복원 버튼으로 즉시 내려받으실 수 있습니다.)`);
         } finally {
             releaseWakeLock();
             batchSearchBtn.disabled = false;
@@ -612,18 +601,16 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
             const res = await fetch("/api/batch-checkpoint");
             const data = await res.json();
-            if (data.has_checkpoint && data.checkpoint && data.checkpoint.final_data) {
+            if (data.has_checkpoint && data.checkpoint && data.checkpoint.has_batch_file) {
                 const cp = data.checkpoint;
-                const reportsCount = cp.final_data.reports?.length || 0;
-                const corpsCount = cp.final_data.processed_corps?.length || 0;
+                const reportsCount = cp.reports_count || cp.successful_count || 0;
+                const corpsCount = cp.successful_count || cp.current || 0;
 
-                if (reportsCount > 0) {
-                    state.checkpointData = cp.final_data;
-                    const statusStr = cp.is_finished ? "추출 완료" : "진행 중단";
-                    checkpointMessage.innerHTML = `<strong>[${statusStr}]</strong> 이전에 수집된 일괄 감사 데이터(<strong>${corpsCount}개사, ${reportsCount}개 보고서</strong>, 저장시각: ${cp.timestamp || '-'})가 디스크에 안전하게 보관되어 있습니다.`;
-                    checkpointBanner.classList.remove("hidden");
-                    return;
-                }
+                state.checkpointData = cp;
+                const statusStr = cp.is_finished ? "추출 완료" : "진행 중단";
+                checkpointMessage.innerHTML = `<strong>[${statusStr}]</strong> 이전에 수집된 일괄 감사 데이터(<strong>${corpsCount}개사 완료, ${reportsCount}개 보고서</strong>, 저장시각: ${cp.timestamp || '-'})가 서버에 안전하게 보관되어 있습니다.`;
+                checkpointBanner.classList.remove("hidden");
+                return;
             }
             checkpointBanner.classList.add("hidden");
         } catch (err) {
@@ -633,9 +620,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     checkpointRestoreBtn.addEventListener("click", () => {
         if (!state.checkpointData) return;
-        state.currentBatchData = state.checkpointData;
-        renderBatchDataFromCheckpoint(state.checkpointData);
-        showAlert("💾 이전 체크포인트 데이터를 성공적으로 복원했습니다. CSV 다운로드가 가능합니다.");
+        const cp = state.checkpointData;
+        batchProgressCard.classList.add("hidden");
+        batchResultsWrapper.classList.remove("hidden");
+        batchTargetTitle.textContent = cp.market_title || "복원된 일괄 감사 데이터";
+        batchCountBadge.textContent = `${cp.successful_count || 0}개사 완료`;
+        showAlert("💾 이전 체크포인트 데이터를 복원했습니다. 상단 'CSV 다운로드' 버튼으로 즉시 내려받으실 수 있습니다.");
     });
 
     checkpointClearBtn.addEventListener("click", async () => {
@@ -648,43 +638,6 @@ document.addEventListener("DOMContentLoaded", () => {
             console.error("체크포인트 초기화 실패:", err);
         }
     });
-
-    function renderBatchDataFromCheckpoint(data) {
-        batchProgressCard.classList.add("hidden");
-        batchResultsWrapper.classList.remove("hidden");
-        batchSummaryTbody.innerHTML = "";
-
-        batchTargetTitle.textContent = data.corp_name || "복원된 일괄 감사정보";
-        batchCountBadge.textContent = `${data.total_successful || data.processed_corps?.length || 0}개사 완료`;
-
-        if (data.reports && data.reports.length > 0) {
-            data.reports.forEach(rep => {
-                const tr = document.createElement("tr");
-                const corpNm = rep.corp_name || "-";
-                const repNm = rep.report_name || "-";
-
-                const currentContract = rep.audit_contracts?.find(c => String(c.year).includes("당기")) || rep.audit_contracts?.[0] || {};
-                const auditor = currentContract.auditor || "-";
-                const contractFee = currentContract.contract_fee || 0;
-                const actualHours = currentContract.actual_hours || 0;
-
-                const totalRank = rep.audit_details?.find(d => d.rank.includes("합계")) || {};
-                const totalPersonnel = totalRank.personnel || 0;
-                const totalHours = totalRank.total_hours || 0;
-
-                tr.innerHTML = `
-                    <td><strong>${corpNm}</strong></td>
-                    <td>${repNm}</td>
-                    <td class="center">${auditor}</td>
-                    <td class="num">${formatNumber(totalPersonnel)}</td>
-                    <td class="num"><strong style="color: #0284c7;">${formatNumber(totalHours)}</strong></td>
-                    <td class="num">${formatNumber(contractFee)}</td>
-                    <td class="num"><strong>${formatNumber(actualHours)}</strong></td>
-                `;
-                batchSummaryTbody.appendChild(tr);
-            });
-        }
-    }
 
     // ==========================================
     // 3. Corporate List Filter
@@ -811,13 +764,26 @@ document.addEventListener("DOMContentLoaded", () => {
         handleDownload(state.currentAuditData, "long", `${corp}_외부감사`);
     });
 
-    // Batch Audit Downloads (Consolidates all companies into 1 CSV)
+    function downloadBatchCsv(type, defaultFilename = "다수기업_외부감사_통합") {
+        console.log(`[DOWNLOAD] 서버 직행 초고속 스트리밍 CSV 다운로드 시작 (타입: ${type})`);
+        const url = `/api/download-batch-csv?type=${encodeURIComponent(type)}&filename=${encodeURIComponent(defaultFilename)}`;
+        const a = document.createElement("a");
+        a.style.display = "none";
+        a.href = url;
+        a.download = `${defaultFilename}_${type}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        console.log(`[DOWNLOAD] 스트리밍 CSV 다운로드 요청 완료`);
+    }
+
+    // Batch Audit Downloads (서버 디스크 JSONL 기반 Zero-Lag 초고속 스트리밍)
     batchDownloadRawBtn.addEventListener("click", () => {
-        handleDownload(state.currentBatchData, "raw", `다수기업_외부감사_통합`);
+        downloadBatchCsv("raw", `다수기업_외부감사_통합`);
     });
 
     batchDownloadLongBtn.addEventListener("click", () => {
-        handleDownload(state.currentBatchData, "long", `다수기업_외부감사_통합`);
+        downloadBatchCsv("long", `다수기업_외부감사_통합`);
     });
 
     // Corp List Downloads
